@@ -120,6 +120,7 @@ function handlePoll(d){
   if(d.phase==='working'){ renderDone(); showDeclineToast(); }
   else{
     hideDone();
+    if(d.phase==='finished'&&!CSR.on){ if(!CSR.over) renderFinal(); return; }   // done: back to the normal, interactive tree
     if(!CSR.on) startSelfReport(); else renderSR(false);
   }
 }
@@ -592,8 +593,8 @@ function startSelfReport(){
 
 // ── Landing pages: same layout as Condition A. Each one says clearly whether you work on your own or together. ──
 const MODE={
-  ind:()=>'<div class="c-mode">Please complete this step individually. Do not discuss your answers with each other.</div>',
-  tog:()=>'<div class="c-mode">Please complete this step together. Both of you need to press next to proceed.</div>'
+  ind:()=>'<div class="c-mode c-mode-ind">Please complete this step individually. Do not discuss your answers with each other.</div>',
+  tog:()=>'<div class="c-mode c-mode-tog">Please complete this step together. Both of you need to press next to proceed.</div>'
 };
 const Q4_LIST='<ol class="sr-intro-ol"><li>How much do you feel <strong>you own the idea</strong>?</li><li>How much do you feel <strong>your team member owns the idea</strong>?</li><li>How much does the idea <strong>rely on AI</strong>?</li><li>How much <strong>effort</strong> did you put in?</li></ol>';
 const WHY_Q='We are trying to understand how you perceive your AI-assisted ideation. Things like ownership, reliance on AI and effort are difficult to understand from what you did on screen, so we ask you directly. Your answers will help us understand how people’s ideation process influences their perception.';
@@ -843,7 +844,9 @@ function wireSR(){
 function renderWaitPartner(st){ renderWaitMsg(otherM()); }
 // Everything is done: the shared tree with everyone's dotted lines (tagged with participant IDs)
 function renderFinal(){
+  // Back to the ideation platform, exactly as in Condition A after the questions: the tree is live again
   $('self-report-modal').style.display='none'; hideTreeTooltip(); CSR.hl=null;
+  CSR.on=false; CSR.over=true; window.TREE_READONLY=false;
   document.body.classList.remove('c-sr-mode');
   $('c-sr').style.display='none'; $('c-sr').innerHTML='';
   const side=document.querySelector('.a5-side:not(.c-sr)'); if(side) side.style.display='';
