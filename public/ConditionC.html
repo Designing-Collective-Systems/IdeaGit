@@ -15,7 +15,6 @@
     <label class="landing-label" for="participant-id-input">Please enter your Team ID to begin</label>
     <input type="text" id="participant-id-input" class="field-input" maxlength="100" autocomplete="off" spellcheck="false"/>
     <button class="btn btn-primary" id="btn-begin" disabled onclick="beginStudy()">Begin</button>
-    <p class="c-small" id="c-landing-help">You will work with one teammate. You both enter the <strong>same Team ID</strong> (for example, 1). You will each be given a participant ID automatically, such as T1.1 or T1.2.</p>
     <p class="field-error" id="c-landing-err" style="display:none"></p>
   </div>
 </div>
@@ -26,7 +25,7 @@
   <nav class="top-nav a5-nav">
     <div class="nav-logo" style="cursor:default">IdeaForest<img class="brand-icon" src="icon.svg" alt=""></div>
     <div class="nav-actions">
-      <span class="nav-finalized-count" id="nav-finalized-count">0 / 3 finalized</span>
+      
       <div class="c-team-bar" id="c-team-bar"></div>
       <button class="btn btn-green btn-sm" id="btn-done" onclick="handleDone()">Done with Task</button>
       <button class="btn btn-outline btn-sm" onclick="openInstructions()">Summary of IdeaForest</button>
@@ -99,8 +98,7 @@
 </div>
 <div class="modal-overlay" id="c-wait-modal" style="display:none">
   <div class="modal c-done-modal">
-    <div class="modal-head" style="justify-content:center">Waiting for your teammate</div>
-    <div class="modal-body" style="text-align:center"><p id="c-wait-text">Waiting for your teammate to finish reading the instructions…</p><p class="c-tagline" id="c-wait-sub"></p></div>
+    <div class="modal-body" style="text-align:center"><p id="c-wait-text">Waiting for your teammate to finish reading the instructions</p><p id="c-wait-sub" style="display:none"></p></div>
   </div>
 </div>
 <div class="modal-overlay" id="c-done-modal" style="display:none">

@@ -134,10 +134,9 @@ function enterIdeation(){
 function renderGate(){
   const m=mineM(), o=otherM(), box=$('c-wait-modal'); if(!box) return;
   if(!m.ready){ box.style.display='none'; return; }
-  $('c-wait-sub').textContent=!o?'Your teammate has not joined yet.':(o.ready?'':'Your teammate is still reading.');
+  $('c-wait-sub').textContent='';
   box.style.display='flex';
 }
-window.updateFinalizedCounter=function(){ const el=$('nav-finalized-count'); if(el){ el.style.display=''; el.textContent=finalizedCount()+' / 3 finalized'; } };
 function hideGate(){ const b=$('c-wait-modal'); if(b) b.style.display='none'; }
 (function(){
   const base=window.closeInstructions;
@@ -538,11 +537,11 @@ function renderDone(){
   let btns=[];
   if(d.by===me()){
     title.textContent='Waiting for your team';
-    body.innerHTML=`<p>You said the team is done. Everyone has to agree before the team moves on.</p><p class="c-small">Your team has finalized ${finalizedCount()} idea(s); the task asks for at least three.</p>${status}`;
+    body.innerHTML=`<p>You said the team is done. Everyone has to agree before the team moves on.</p>${status}`;
     btns=[{cls:'btn-outline',label:'Cancel the request',fn:async()=>{ await api('/api/c/done/cancel',{code:T.code,pid:me()}); pollOnce(); }}];
   }else if(!mine.done_ok){
-    title.textContent=`${pidLabel(d.by||'')} says the team is done`;
-    body.innerHTML=`<p>Is your team done with the task? Everyone has to agree before the team moves on to the questions.</p><p class="c-small">Your team has finalized ${finalizedCount()} idea(s); the task asks for at least three.</p>${status}`;
+    title.textContent='Is your team done with the task?';
+    body.innerHTML=`<p>Your team has finalized ${finalizedCount()} idea${finalizedCount()===1?'':'s'}. Have you completed the task?</p>${status}`;
     btns=[keep,{cls:'btn-green',label:'Yes, we are done',fn:async()=>{ await api('/api/c/done/respond',{code:T.code,pid:me(),approve:true}); pollOnce(); }}];
   }else{
     title.textContent='Waiting for your team';
@@ -593,8 +592,8 @@ function startSelfReport(){
 
 // ── Landing pages: same layout as Condition A. Each one says clearly whether you work on your own or together. ──
 const MODE={
-  ind:()=>'<div class="c-mode c-mode-ind"><span class="c-mode-badge">On your own</span> You answer this part individually. Your teammate answers on their own screen. Please do not discuss your answers yet.</div>',
-  tog:()=>`<div class="c-mode c-mode-tog"><span class="c-mode-badge">Together</span> You and ${esc(otherM()?otherM().pid:'your teammate')} do this part together, talking out loud. Each of you presses Next; the next page opens when you both have.</div>`
+  ind:()=>'<div class="c-mode">Please complete this step individually. Do not discuss your answers with each other.</div>',
+  tog:()=>'<div class="c-mode">Please complete this step together. Both of you need to press next to proceed.</div>'
 };
 const Q4_LIST='<ol class="sr-intro-ol"><li>How much do you feel <strong>you own the idea</strong>?</li><li>How much do you feel <strong>your team member owns the idea</strong>?</li><li>How much does the idea <strong>rely on AI</strong>?</li><li>How much <strong>effort</strong> did you put in?</li></ol>';
 const WHY_Q='We are trying to understand how you perceive your AI-assisted ideation. Things like ownership, reliance on AI and effort are difficult to understand from what you did on screen, so we ask you directly. Your answers will help us understand how people’s ideation process influences their perception.';
@@ -641,7 +640,7 @@ function pidsFor(nid,oid){ return [...new Set(allInflRows().filter(r=>r.node_id=
 function srSig(){
   const m=mineM(), o=otherM()||{}, st=T.sr.stage, joint=(st==='reflect'||st==='chg');
   const waiting=(st==='r1'&&m.r1_done)||(st==='r2'&&m.r2_done);
-  return canon([T.phase,st,T.sr.step,T.sr.chg_count,m.r1_done,m.r2_done,joint?[m.ack_stage,m.ack_step,o.ack_stage,o.ack_step]:0,waiting?[o.r1_done,o.r2_done,o.online]:0,joint?T.answers.length:0]);
+  return canon([T.phase,st,T.sr.step,T.sr.chg_count,m.r1_done,m.r2_done,joint?[m.ack_stage,m.ack_step,o.ack_stage,o.ack_step]:0,waiting?[o.r1_done,o.r2_done,o.online]:0,o.infl_done,joint?T.answers.length:0]);
 }
 function renderSR(force){
   const sig=srSig(); if(!force&&sig===CSR.sig) return; CSR.sig=sig;
@@ -658,6 +657,7 @@ function localSeq(st){
   const s=[];
   if(st==='r1'){
     if(hasInfl()&&!CSR.inflDone){ s.push({t:'intro',k:'infl'}); CSR.askIdx.forEach(i=>s.push({t:'infl',i})); }
+    if(hasInfl()) s.push({t:'waitinfl'});
     s.push({t:'intro',k:'r1'});
   }else s.push({t:'intro',k:'r2'});
   CSR.ideas.forEach((n,i)=>s.push({t:'q',i}));
@@ -666,7 +666,12 @@ function localSeq(st){
 function showOverlay(){ $('self-report-modal').style.display='flex'; }
 function renderLocal(){
   showOverlay();
-  const s=CSR.seq[CSR.p];
+  let s=CSR.seq[CSR.p];
+  if(s.t==='waitinfl'){
+    const o=otherM()||{};
+    if(o.infl_done){ CSR.p++; renderLocal(); return; }
+    renderWaitMsg(o); return;
+  }
   if(s.t==='intro') renderIntro(s.k,{back:CSR.p>0,next:true});
   else if(s.t==='infl') renderInfl(s);
   else renderQ(s);
@@ -680,12 +685,16 @@ function renderIntro(k,opt){
     +`<div class="sr-foot">${backBtn(opt.back)}${opt.foot||'<button class="btn btn-primary" id="c-sr-next">Next →</button>'}</div></div></div>`;
   wireSR();
 }
+function renderWaitMsg(o){
+  csrHideLeft(); CSR.hl=null; showOverlay();
+  srRight().innerHTML=`<div class="sr-intro"><div class="sr-intro-card"><h2 class="sr-intro-title">Waiting for ${esc((o&&o.pid)||'your teammate')} to finish answering.</h2></div></div>`;
+}
 function renderInfl(s){
   csrHideLeft();
   const n=CSR.ideas[s.i], N=CSR.ideas.length; CSR.hl=n.id;
   const cards=CSR.cand[n.id].map(oid=>{ const o=CSR.ideas.find(x=>x.id===oid), on=!!CSR.infl[n.id][oid];
     return `<div class="sr-infl-card sr-selectable${on?' sr-selected':''}" data-oid="${oid}"><div class="sr-infl-num">Idea ${idxOf(o)}</div><div class="sr-infl-body">${esc(o.body||'')}</div></div>`; }).join('');
-  srRight().innerHTML=`<div class="sr-right-header"><div class="sr-step-indicator">Idea ${idxOf(n)} of ${N} ${modeTag('ind')}</div></div>
+  srRight().innerHTML=`<div class="sr-right-header"><div class="sr-step-indicator">Idea ${idxOf(n)} of ${N}</div></div>
     <div class="sr-page" style="display:flex;min-height:0">
       <p class="sr-q-label">Please select the ideas on the right that influenced the origin of the idea on the left. If none, press next.</p>
       <div class="sr-infl-wrap">
@@ -708,7 +717,7 @@ function renderQ(s){
   const n=CSR.ideas[s.i], N=CSR.ideas.length, round=T.sr.stage==='r1'?1:2, a=CSR.a[round][n.id]; CSR.hl=n.id;
   const last=CSR.p===CSR.seq.length-1;
   setTabs(n);
-  srRight().innerHTML=`<div class="sr-right-header"><div class="sr-step-indicator">Idea ${s.i+1} of ${N} ${modeTag('ind')}</div></div>
+  srRight().innerHTML=`<div class="sr-right-header"><div class="sr-step-indicator">Idea ${s.i+1} of ${N}</div></div>
     <div class="sr-page" style="display:flex">
       ${QS.map((q,x)=>`<div class="sr-q-block"><p class="sr-q-label">${x+1}. ${q.text}</p>`
         +q.scale.map((l,v)=>`<label class="sr-opt"><input type="radio" name="c-${q.k}" value="${v+1}" ${a[q.k]===v+1?'checked':''}> ${l}</label>`).join('')+'</div>').join('')}
@@ -762,19 +771,19 @@ function renderJoint(st){
   CSR.hl=n.id;
   let head,body;
   if(st==='reflect'){
-    head=`Reflection · Idea ${step} of ${N} ${modeTag('tog')}`;
+    head=`Reflection · Idea ${step} of ${N}`;
     body=`<p class="sr-q-label">While looking at the idea tree, please speak out loud <strong>together</strong> about how the idea developed, from the start to the final version.</p>
-          <p class="c-small">Talk it through with ${esc(o.pid||'your teammate')}. When you both are ready, each of you presses Next. The next idea opens once you both have.</p>`;
+          <p class="c-small">Talk out loud with your teammate. When you both complete the task, press ${last?'finish':'next'}.</p>`;
   }else{
     const mine=item.pid===me(), who=mine?`${esc(item.pid)} (you)`:`${esc(item.pid)} (your teammate)`;
     const other=T.members.find(x=>x.pid!==item.pid);
-    head=`Idea ${item.i+1} · Reflection on changed answer ${step} of ${T.sr.chg_count} ${modeTag('tog')}`;
+    head=`Idea ${item.i+1} · Reflection on changed answer ${step} of ${T.sr.chg_count}`;
     body=`<div class="c-who">Whose answer: <strong>${who}</strong></div>
           <p class="sr-q-label">${esc(item.q.text)}</p>
           ${item.q.k==='own_partner'?`<p class="c-small">(${esc(item.pid)} answered this question about ${esc(other?other.pid:'their teammate')}.)</p>`:''}
           <p style="font-size:0.95rem">${esc(item.pid)}’s response shifted from “${esc(item.old)}” to “${esc(item.nw)}”.</p>
           <p class="sr-q-label">Please reflect out loud, together, on what led ${mine?'you':esc(item.pid)} to change ${mine?'your':'their'} answer.</p>
-          <p class="c-small">When you both are ready, each of you presses Next. The next changed answer opens once you both have.</p>`;
+          <p class="c-small">Talk out loud with your teammate. When you both complete the task, press ${last?'finish':'next'}.</p>`;
   }
   setTabs(n);
   srRight().innerHTML=`<div class="sr-right-header"><div class="sr-step-indicator">${head}</div></div><div class="sr-page" style="display:flex">${body}<div class="sr-foot">${status}${nextBtn}</div></div>`;
@@ -831,16 +840,13 @@ function wireSR(){
   };
 }
 // Finished with this round, the teammate has not: wait. Reflection only starts after BOTH have answered.
-function renderWaitPartner(st){
-  csrHideLeft(); CSR.hl=null; showOverlay();
-  const o=otherM()||{}, done=st==='r1'?o.r1_done:o.r2_done;
-  srRight().innerHTML=`<div class="sr-intro"><div class="sr-intro-card"><h2 class="sr-intro-title">Thank you! Your answers are saved.</h2>
-    <p class="sr-intro-p">${done?'Your teammate has finished too. Loading the next step…':`Waiting for ${esc(o.pid||'your teammate')} to finish answering. ${st==='r1'?'Once you both have, you will reflect on your ideas <strong>together</strong>.':'Once you both have, you will go through the answers that changed <strong>together</strong>.'}`}</p></div></div>`;
-}
+function renderWaitPartner(st){ renderWaitMsg(otherM()); }
 // Everything is done: the shared tree with everyone's dotted lines (tagged with participant IDs)
 function renderFinal(){
   $('self-report-modal').style.display='none'; hideTreeTooltip(); CSR.hl=null;
-  $('c-sr').innerHTML=`<div class="c-sr-scroll"><div class="c-sr-card"><h2>All done. Thank you!</h2>
-    <p>${esc(THANKS)}</p>
-    <p class="c-sr-why">The dotted lines on the tree show which ideas influenced which, tagged with the ID of everyone who selected them.</p></div></div>`;
+  document.body.classList.remove('c-sr-mode');
+  $('c-sr').style.display='none'; $('c-sr').innerHTML='';
+  const side=document.querySelector('.a5-side:not(.c-sr)'); if(side) side.style.display='';
+  const bd=$('btn-done'); if(bd) bd.style.display='none';
+  softRefresh();
 }
