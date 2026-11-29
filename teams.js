@@ -454,6 +454,39 @@ function register(app, adminAuth) {
     res.json({ ok: true });
   }));
 
+
+  // Admin page for Condition C teams: list them and delete one (same password as /admin):  /admin/c/teams
+  app.get('/admin/c/teams', adminAuth, need, wrap(async (req, res) => {
+    const rows = (await q(`SELECT t.team_code, t.phase, t.created_at,
+        (SELECT count(*)::int FROM ideagit_c_members m WHERE m.team_code=t.team_code) AS members,
+        (SELECT count(*)::int FROM ideagit_c_nodes n WHERE n.team_code=t.team_code AND NOT n.deleted) AS ideas
+      FROM ideagit_c_teams t ORDER BY t.created_at DESC`)).rows;
+    const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    res.type('html').send(`<!DOCTYPE html><meta charset="utf-8"><title>Condition C teams</title>
+<style>body{font:15px system-ui;margin:30px;max-width:820px}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:8px;text-align:left}button{background:#c0392b;color:#fff;border:0;border-radius:6px;padding:6px 12px;cursor:pointer}</style>
+<h2>Condition C teams</h2>
+<table><tr><th>Team ID</th><th>Stage</th><th>Members</th><th>Ideas</th><th>Created</th><th></th></tr>
+${rows.map(r => `<tr><td>${esc(r.team_code)}</td><td>${esc(r.phase)}</td><td>${r.members}</td><td>${r.ideas}</td><td>${esc(new Date(r.created_at).toISOString().slice(0, 16).replace('T', ' '))}</td><td><button data-c="${esc(r.team_code)}">Delete</button></td></tr>`).join('') || '<tr><td colspan="6">No teams.</td></tr>'}
+</table>
+<p>Deleting a team removes its members, ideas, influence picks, ratings and logs permanently. Download the CSVs first if you need them.</p>
+<script>document.querySelectorAll('button[data-c]').forEach(b=>b.onclick=async()=>{const c=b.dataset.c;if(!confirm('Permanently delete team '+c+' and all its data?'))return;
+const r=await fetch('/admin/c/teams/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:c})});
+if(r.ok)location.reload();else alert('Could not delete the team.');});</script>`);
+  }));
+  app.post('/admin/c/teams/delete', adminAuth, need, wrap(async (req, res) => {
+    const code = str((req.body || {}).code, 30);
+    if (!code) return bad(res, 'Missing team ID.');
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      for (const t of ['joint_log', 'selfreport', 'ownership', 'influence', 'tag_log', 'nodes', 'members'])
+        await client.query(`DELETE FROM ideagit_c_${t} WHERE team_code=$1`, [code]);
+      await client.query('DELETE FROM ideagit_c_teams WHERE team_code=$1', [code]);
+      await client.query('COMMIT');
+    } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
+    res.json({ ok: true });
+  }));
+
   // CSV exports for the researchers (same password as /admin):  /admin/c/teams.csv, members, nodes, influence, ownership, tag_log
   app.get('/admin/c/:name.csv', adminAuth, need, wrap(async (req, res) => {
     const name = req.params.name;
