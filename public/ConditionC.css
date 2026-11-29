@@ -91,3 +91,16 @@ body.c-sr-mode #sr-tree-inner{margin-left:56px}
 /* note on the start screen when a teammate's idea arrives while someone is still writing their own */
 .c-start-note{background:var(--blue-lt);border:1px solid var(--blue);border-radius:var(--r);padding:10px 14px;margin-bottom:14px;font-size:.95rem;color:var(--text)}
 .c-start-note a{color:var(--blue);font-weight:700}
+
+/* v2: individual vs together */
+.c-mode{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border-radius:8px;margin:0 0 14px;font-size:.92rem;line-height:1.45}
+.c-mode-ind{background:#eef3fb;border:1px solid #c9d8f0}
+.c-mode-tog{background:#fff4e0;border:1px solid #f0d49b}
+.c-mode-badge{flex-shrink:0;font-weight:700;font-size:.78rem;text-transform:uppercase;letter-spacing:.04em;padding:2px 8px;border-radius:999px;background:#2f5fb3;color:#fff}
+.c-mode-tog .c-mode-badge{background:#b86e00}
+.c-mode-tag{display:inline-block;margin-left:8px;font-size:.72rem;font-weight:700;text-transform:uppercase;padding:1px 8px;border-radius:999px;color:#fff;vertical-align:middle}
+.c-mode-tag-ind{background:#2f5fb3}.c-mode-tag-tog{background:#b86e00}
+.c-who{font-size:1.05rem;margin:0 0 12px;padding:8px 12px;background:#fff4e0;border-left:4px solid #b86e00;border-radius:4px}
+.c-small{font-size:.88rem;color:var(--text-muted,#666);margin:6px 0}
+.c-wait-note{margin-right:auto;font-size:.9rem;color:var(--text-muted,#666);align-self:center}
+#self-report-modal .sr-step-indicator{white-space:normal;line-height:1.6}

@@ -107,6 +107,41 @@ const SCHEMA = `
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (team_code, node_id, participant_id)
   );
+
+  -- Condition C v2: teams of two. Team id typed by the participants; participant ids are assigned (T<team>.<n>)
+  ALTER TABLE ideagit_c_teams   ADD COLUMN IF NOT EXISTS sr_stage     TEXT NOT NULL DEFAULT 'r1';   -- r1 | reflect | r2 | chg   (inside phase self_report)
+  ALTER TABLE ideagit_c_teams   ADD COLUMN IF NOT EXISTS sr_step      INT  NOT NULL DEFAULT 0;      -- current step of a joint stage (reflect / chg)
+  ALTER TABLE ideagit_c_teams   ADD COLUMN IF NOT EXISTS sr_chg_count INT  NOT NULL DEFAULT 0;      -- number of changed answers to reflect on
+  ALTER TABLE ideagit_c_teams   ADD COLUMN IF NOT EXISTS instructions_done_at TIMESTAMPTZ;           -- both members finished reading the instructions
+  ALTER TABLE ideagit_c_members ADD COLUMN IF NOT EXISTS member_no     INT;
+  ALTER TABLE ideagit_c_members ADD COLUMN IF NOT EXISTS ready         BOOLEAN NOT NULL DEFAULT FALSE;   -- finished reading the instructions
+  ALTER TABLE ideagit_c_members ADD COLUMN IF NOT EXISTS ready_at      TIMESTAMPTZ;
+  ALTER TABLE ideagit_c_members ADD COLUMN IF NOT EXISTS sr_r1_done    BOOLEAN NOT NULL DEFAULT FALSE;
+  ALTER TABLE ideagit_c_members ADD COLUMN IF NOT EXISTS sr_r2_done    BOOLEAN NOT NULL DEFAULT FALSE;
+  ALTER TABLE ideagit_c_members ADD COLUMN IF NOT EXISTS sr_ack_stage  TEXT;                           -- last "Next" pressed in a joint step
+  ALTER TABLE ideagit_c_members ADD COLUMN IF NOT EXISTS sr_ack_step   INT NOT NULL DEFAULT -1;
+  -- the four ratings per member x finalized idea, in two rounds (round 2 is after the joint reflection)
+  CREATE TABLE IF NOT EXISTS ideagit_c_selfreport (
+    team_code          TEXT        NOT NULL,
+    node_id            TEXT        NOT NULL,
+    participant_id     TEXT        NOT NULL,
+    round              SMALLINT    NOT NULL,
+    own                SMALLINT,          -- "belongs to you"            1 Not at all ... 5 Completely
+    own_partner        SMALLINT,          -- "belongs to your team member"
+    dep                SMALLINT,          -- "depended on the AI"
+    effort             SMALLINT,          -- "effort invested"           1 None at all ... 5 As much as I could
+    changed_questions  JSONB,             -- round 2 only: which of the four changed since round 1
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (team_code, node_id, participant_id, round)
+  );
+  -- when each joint step (reflection / change reflection) was shown and left
+  CREATE TABLE IF NOT EXISTS ideagit_c_joint_log (
+    id         BIGSERIAL   PRIMARY KEY,
+    team_code  TEXT        NOT NULL,
+    stage      TEXT        NOT NULL,
+    step       INT         NOT NULL,
+    ts         TIMESTAMPTZ NOT NULL DEFAULT now()
+  );
 `;
 
 async function initTeamsDb() {
@@ -155,47 +190,51 @@ function register(app, adminAuth) {
   };
   const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });
 
-  // Create a team: random unique number, the creator is its first member
-  app.post('/api/c/team/create', need, wrap(async (req, res) => {
-    const pid = cleanPid((req.body || {}).pid);
-    if (!pid || pid.length > 100) return bad(res, 'Participant ID is required.');
-    for (let tries = 0; tries < 30; tries++) {
-      const code = newCode();
-      const ins = await q('INSERT INTO ideagit_c_teams (team_code, created_by) VALUES ($1,$2) ON CONFLICT DO NOTHING', [code, pid]);
-      if (!ins.rowCount) continue;
-      await q('INSERT INTO ideagit_c_members (team_code, participant_id) VALUES ($1,$2)', [code, pid]);
-      return res.json({ ok: true, code });
-    }
-    bad(res, 'Could not create a team. Please try again.', 500);
-  }));
-
-  // Join (or re-join) a team with its number
+  // Join a team of two by typing its team id. The server hands out the participant id: T<team>.1 for the first member, T<team>.2 for the second.
+  // A member who lost the page can come back with the pid they were given (kept in the browser, or picked on the "team is full" screen).
+  const teamLabel = id => (/^t\d/i.test(id) ? id.toUpperCase() : 'T' + id);
   app.post('/api/c/team/join', need, wrap(async (req, res) => {
-    const pid = cleanPid((req.body || {}).pid), code = str((req.body || {}).code, 20).trim();
-    if (!pid || pid.length > 100) return bad(res, 'Participant ID is required.');
-    const t = (await q('SELECT * FROM ideagit_c_teams WHERE team_code=$1', [code])).rows[0];
-    if (!t) return bad(res, 'No team found with that number. Please check it and try again.', 404);
-    const afterStart = t.phase !== 'lobby';
-    const ins = await q(`INSERT INTO ideagit_c_members (team_code, participant_id, joined_after_start) VALUES ($1,$2,$3)
-                         ON CONFLICT DO NOTHING`, [code, pid, afterStart]);
-    if (ins.rowCount && t.phase === 'finished')   // someone new arrives after everybody finished: they still answer the questions
-      await q(`UPDATE ideagit_c_teams SET phase='self_report', finished_at=NULL WHERE team_code=$1`, [code]);
-    res.json({ ok: true, code, rejoined: !ins.rowCount });
+    const b = req.body || {};
+    const code = str(b.team_id, 30).trim().toUpperCase().replace(/\s+/g, '');
+    const want = cleanPid(b.pid);
+    if (!code) return bad(res, 'Please enter your Team ID.');
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`INSERT INTO ideagit_c_teams (team_code, created_by, phase) VALUES ($1,'','instructions') ON CONFLICT DO NOTHING`, [code]);
+      await client.query('SELECT 1 FROM ideagit_c_teams WHERE team_code=$1 FOR UPDATE', [code]);   // two people joining at once get different numbers
+      const members = (await client.query('SELECT participant_id, member_no FROM ideagit_c_members WHERE team_code=$1 ORDER BY member_no, joined_at', [code])).rows;
+      let pid = null, rejoined = false;
+      if (want && members.some(m => m.participant_id === want)) { pid = want; rejoined = true; }
+      else if (members.length >= 2) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({ error: 'This team already has two members.', full: true, members: members.map(m => m.participant_id) });
+      } else {
+        const used = new Set(members.map(m => m.member_no));
+        const no = used.has(1) ? 2 : 1;
+        pid = teamLabel(code) + '.' + no;
+        await client.query('INSERT INTO ideagit_c_members (team_code, participant_id, member_no) VALUES ($1,$2,$3)', [code, pid, no]);
+        await client.query(`UPDATE ideagit_c_teams SET created_by=$2 WHERE team_code=$1 AND created_by=''`, [code, pid]);
+      }
+      await client.query('COMMIT');
+      res.json({ ok: true, code, pid, rejoined });
+    } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
   }));
 
-  // Only the member who created the team can start it
-  app.post('/api/c/team/start', need, wrap(async (req, res) => {
-    const pid = cleanPid((req.body || {}).pid), code = str((req.body || {}).code, 20);
-    const t = (await q('SELECT * FROM ideagit_c_teams WHERE team_code=$1', [code])).rows[0];
-    if (!t) return bad(res, 'Unknown team.', 404);
-    if (t.created_by !== pid) return bad(res, 'Only the member who created the team can start it.', 403);
-    if (t.phase === 'lobby') await q(`UPDATE ideagit_c_teams SET phase='working', started_at=now() WHERE team_code=$1`, [code]);
+  // "I finished reading the instructions". The team starts working when both members of the team have.
+  app.post('/api/c/team/ready', need, wrap(async (req, res) => {
+    const pid = cleanPid((req.body || {}).pid), code = str((req.body || {}).code, 30);
+    if (!(await isMember(code, pid))) return bad(res, 'You are not a member of this team.', 403);
+    await q('UPDATE ideagit_c_members SET ready=TRUE, ready_at=COALESCE(ready_at, now()) WHERE team_code=$1 AND participant_id=$2', [code, pid]);
+    const m = (await q('SELECT count(*)::int AS n, count(*) FILTER (WHERE ready)::int AS r FROM ideagit_c_members WHERE team_code=$1', [code])).rows[0];
+    if (m.n >= 2 && m.r === m.n)
+      await q(`UPDATE ideagit_c_teams SET phase='working', started_at=now(), instructions_done_at=now() WHERE team_code=$1 AND phase='instructions'`, [code]);
     res.json({ ok: true });
   }));
 
   // The page asks for everything that changed since last time (also the heartbeat + "which node am I on")
   app.post('/api/c/team/poll', need, wrap(async (req, res) => {
-    const b = req.body || {}, pid = cleanPid(b.pid), code = str(b.code, 20);
+    const b = req.body || {}, pid = cleanPid(b.pid), code = str(b.code, 30);
     const since = Math.max(0, Number(b.since_ms) || 0);
     const cur = typeof b.cur === 'string' && b.cur ? b.cur.slice(0, 80) : null;
     const up = await q('UPDATE ideagit_c_members SET last_seen=now(), current_node_id=$3 WHERE team_code=$1 AND participant_id=$2', [code, pid, cur]);
@@ -204,9 +243,9 @@ function register(app, adminAuth) {
                                (extract(epoch from done_requested_at)*1000)::bigint AS done_requested_ms,
                                (extract(epoch from last_decline_at)*1000)::bigint AS last_decline_ms
                         FROM ideagit_c_teams WHERE team_code=$1`, [code])).rows[0];
-    const members = (await q(`SELECT participant_id, current_node_id, done_ok, sr_infl_done, sr_own_done,
+    const members = (await q(`SELECT participant_id, member_no, current_node_id, ready, done_ok, sr_infl_done, sr_r1_done, sr_r2_done, sr_ack_stage, sr_ack_step,
                                      (last_seen > now() - interval '15 seconds') AS online
-                              FROM ideagit_c_members WHERE team_code=$1 ORDER BY joined_at, participant_id`, [code])).rows;
+                              FROM ideagit_c_members WHERE team_code=$1 ORDER BY member_no, joined_at`, [code])).rows;
     // 5 s look-back: a write that started before the previous poll but committed after it is still picked up
     const nodes = (await q(`SELECT node_id, group_id, parent_id, type, tag, title, body, is_finalized, user_prompt, ai_response, extras,
                                    contributors, created_by, created_at_ms, deleted
@@ -215,20 +254,23 @@ function register(app, adminAuth) {
                             ORDER BY created_at_ms`, [code, since])).rows;
     const out = {
       ok: true, now_ms: Number(t.now_ms), phase: t.phase, created_by: t.created_by,
-      members: members.map(m => ({ pid: m.participant_id, cur: m.current_node_id, online: m.online, done_ok: m.done_ok, infl_done: m.sr_infl_done, own_done: m.sr_own_done })),
+      sr: { stage: t.sr_stage, step: t.sr_step, chg_count: t.sr_chg_count },
+      members: members.map(m => ({ pid: m.participant_id, no: m.member_no, cur: m.current_node_id, online: m.online, ready: m.ready, done_ok: m.done_ok,
+                                   infl_done: m.sr_infl_done, r1_done: m.sr_r1_done, r2_done: m.sr_r2_done, ack_stage: m.sr_ack_stage, ack_step: m.sr_ack_step })),
       done: { active: t.done_active, by: t.done_by, round: t.done_round, requested_ms: Number(t.done_requested_ms) || 0,
               decline: t.last_decline_by ? { by: t.last_decline_by, ms: Number(t.last_decline_ms) || 0 } : null },
       nodes: nodes.map(n => ({ ...n, created_at_ms: Number(n.created_at_ms) })),
     };
     if (t.phase === 'self_report' || t.phase === 'finished') {
       out.infl = (await q(`SELECT node_id, from_node_id, participant_id FROM ideagit_c_influence WHERE team_code=$1 AND checked`, [code])).rows;
+      out.answers = (await q(`SELECT node_id, participant_id, round, own, own_partner, dep, effort FROM ideagit_c_selfreport WHERE team_code=$1`, [code])).rows;
     }
     res.json(out);
   }));
 
   // Save / update nodes. Contributors and creator are fixed at creation (edited through /tags).
   app.post('/api/c/nodes/save', need, wrap(async (req, res) => {
-    const b = req.body || {}, pid = cleanPid(b.pid), code = str(b.code, 20), nodes = b.nodes;
+    const b = req.body || {}, pid = cleanPid(b.pid), code = str(b.code, 30), nodes = b.nodes;
     if (!(await isMember(code, pid))) return bad(res, 'You are not a member of this team.', 403);
     if (!Array.isArray(nodes) || !nodes.length || nodes.length > 200 || nodes.some(n => !n || typeof n.node_id !== 'string' || !n.node_id))
       return bad(res, 'Invalid nodes.');
@@ -262,7 +304,7 @@ function register(app, adminAuth) {
 
   // Edit the contributor tag of a node
   app.post('/api/c/nodes/tags', need, wrap(async (req, res) => {
-    const b = req.body || {}, pid = cleanPid(b.pid), code = str(b.code, 20), nodeId = str(b.node_id, 80), list = cleanList(b.contributors);
+    const b = req.body || {}, pid = cleanPid(b.pid), code = str(b.code, 30), nodeId = str(b.node_id, 80), list = cleanList(b.contributors);
     if (!(await isMember(code, pid))) return bad(res, 'You are not a member of this team.', 403);
     if (!list.length) return bad(res, 'Choose at least one contributor.');
     const cur = (await q('SELECT contributors FROM ideagit_c_nodes WHERE team_code=$1 AND node_id=$2 AND NOT deleted', [code, nodeId])).rows[0];
@@ -277,7 +319,7 @@ function register(app, adminAuth) {
 
   // Discard: the rows are kept (hidden from everyone) so the research data stays complete
   app.post('/api/c/nodes/discard', need, wrap(async (req, res) => {
-    const b = req.body || {}, pid = cleanPid(b.pid), code = str(b.code, 20), ids = Array.isArray(b.node_ids) ? b.node_ids.filter(x => typeof x === 'string').slice(0, 200) : [];
+    const b = req.body || {}, pid = cleanPid(b.pid), code = str(b.code, 30), ids = Array.isArray(b.node_ids) ? b.node_ids.filter(x => typeof x === 'string').slice(0, 200) : [];
     if (!(await isMember(code, pid))) return bad(res, 'You are not a member of this team.', 403);
     if (!ids.length) return bad(res, 'node_ids is required.');
     await q(`UPDATE ideagit_c_nodes SET deleted=TRUE, deleted_by=$3, deleted_at=now(), updated_by=$3, updated_at=clock_timestamp()
@@ -287,7 +329,7 @@ function register(app, adminAuth) {
 
   // "Done with task": one member asks, everybody must approve
   app.post('/api/c/done/request', need, wrap(async (req, res) => {
-    const pid = cleanPid((req.body || {}).pid), code = str((req.body || {}).code, 20);
+    const pid = cleanPid((req.body || {}).pid), code = str((req.body || {}).code, 30);
     if (!(await isMember(code, pid))) return bad(res, 'You are not a member of this team.', 403);
     const t = (await q('SELECT phase FROM ideagit_c_teams WHERE team_code=$1', [code])).rows[0];
     if (!t || t.phase !== 'working') return bad(res, 'The team is not working right now.');
@@ -299,7 +341,7 @@ function register(app, adminAuth) {
     res.json({ ok: true });
   }));
   app.post('/api/c/done/respond', need, wrap(async (req, res) => {
-    const b = req.body || {}, pid = cleanPid(b.pid), code = str(b.code, 20);
+    const b = req.body || {}, pid = cleanPid(b.pid), code = str(b.code, 30);
     if (!(await isMember(code, pid))) return bad(res, 'You are not a member of this team.', 403);
     const t = (await q('SELECT done_active FROM ideagit_c_teams WHERE team_code=$1', [code])).rows[0];
     if (!t || !t.done_active) return res.json({ ok: true, inactive: true });
@@ -312,18 +354,18 @@ function register(app, adminAuth) {
     res.json({ ok: true });
   }));
   app.post('/api/c/done/cancel', need, wrap(async (req, res) => {
-    const pid = cleanPid((req.body || {}).pid), code = str((req.body || {}).code, 20);
+    const pid = cleanPid((req.body || {}).pid), code = str((req.body || {}).code, 30);
     await q('UPDATE ideagit_c_teams SET done_active=FALSE WHERE team_code=$1 AND done_by=$2', [code, pid]);
     res.json({ ok: true });
   }));
   async function settleDone(code) {
     const left = (await q('SELECT count(*)::int AS c FROM ideagit_c_members WHERE team_code=$1 AND NOT done_ok', [code])).rows[0].c;
-    if (!left) await q(`UPDATE ideagit_c_teams SET done_active=FALSE, phase='self_report', done_confirmed_at=now() WHERE team_code=$1 AND phase='working'`, [code]);
+    if (!left) await q(`UPDATE ideagit_c_teams SET done_active=FALSE, phase='self_report', sr_stage='r1', sr_step=0, done_confirmed_at=now() WHERE team_code=$1 AND phase='working'`, [code]);
   }
 
   // Questions after the task: influence (per member), then ownership + explanation (per member)
   app.post('/api/c/sr/influence', need, wrap(async (req, res) => {
-    const b = req.body || {}, pid = cleanPid(b.pid), code = str(b.code, 20), picks = Array.isArray(b.picks) ? b.picks : [];
+    const b = req.body || {}, pid = cleanPid(b.pid), code = str(b.code, 30), picks = Array.isArray(b.picks) ? b.picks : [];
     if (!(await isMember(code, pid))) return bad(res, 'You are not a member of this team.', 403);
     if (picks.length > 400 || picks.some(p => !p || typeof p.node_id !== 'string' || typeof p.from_node_id !== 'string')) return bad(res, 'Invalid picks.');
     const client = await pool.connect();
@@ -338,25 +380,75 @@ function register(app, adminAuth) {
     } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
     res.json({ ok: true });
   }));
-  app.post('/api/c/sr/ownership', need, wrap(async (req, res) => {
-    const b = req.body || {}, pid = cleanPid(b.pid), code = str(b.code, 20), answers = Array.isArray(b.answers) ? b.answers : [];
+  // Ratings, round 1 (before the joint reflection) and round 2 (after it). Each member answers for themselves.
+  const QKEYS = ['own', 'own_partner', 'dep', 'effort'];
+  app.post('/api/c/sr/round', need, wrap(async (req, res) => {
+    const b = req.body || {}, pid = cleanPid(b.pid), code = str(b.code, 30), round = Number(b.round), answers = Array.isArray(b.answers) ? b.answers : [];
     if (!(await isMember(code, pid))) return bad(res, 'You are not a member of this team.', 403);
-    if (!answers.length || answers.length > 200 || answers.some(a => !a || typeof a.node_id !== 'string' || !(a.own >= 1 && a.own <= 5)))
-      return bad(res, 'Invalid answers.');
+    if (round !== 1 && round !== 2) return bad(res, 'Invalid round.');
+    if (!answers.length || answers.length > 200 || answers.some(a => !a || typeof a.node_id !== 'string' || QKEYS.some(k => !(a[k] >= 1 && a[k] <= 5))))
+      return bad(res, 'Please answer every question.');
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      const t = (await client.query('SELECT phase, sr_stage FROM ideagit_c_teams WHERE team_code=$1 FOR UPDATE', [code])).rows[0];
+      if (!t || t.phase !== 'self_report' || t.sr_stage !== (round === 1 ? 'r1' : 'r2')) { await client.query('ROLLBACK'); return res.json({ ok: true, stale: true }); }
       for (const a of answers) {
-        const own = Math.round(Number(a.own));
+        const v = QKEYS.map(k => Math.round(Number(a[k])));
+        let changed = null;
+        if (round === 2) {
+          const r1 = (await client.query('SELECT own, own_partner, dep, effort FROM ideagit_c_selfreport WHERE team_code=$1 AND node_id=$2 AND participant_id=$3 AND round=1', [code, a.node_id, pid])).rows[0];
+          changed = r1 ? QKEYS.filter((k, i) => r1[k] != null && r1[k] !== v[i]) : [];
+        }
         await client.query(
-          `INSERT INTO ideagit_c_ownership (team_code,node_id,participant_id,ownership,ownership_label,explanation) VALUES ($1,$2,$3,$4,$5,$6)
-           ON CONFLICT (team_code,node_id,participant_id) DO UPDATE SET ownership=EXCLUDED.ownership, ownership_label=EXCLUDED.ownership_label,
-                                                                       explanation=EXCLUDED.explanation, created_at=now()`,
-          [code, str(a.node_id, 80), pid, own, OWN_LABELS[own - 1], str(a.explanation, 3000)]);
+          `INSERT INTO ideagit_c_selfreport (team_code,node_id,participant_id,round,own,own_partner,dep,effort,changed_questions) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)
+           ON CONFLICT (team_code,node_id,participant_id,round) DO UPDATE SET own=EXCLUDED.own, own_partner=EXCLUDED.own_partner, dep=EXCLUDED.dep,
+             effort=EXCLUDED.effort, changed_questions=EXCLUDED.changed_questions, created_at=now()`,
+          [code, str(a.node_id, 80), pid, round, v[0], v[1], v[2], v[3], changed ? JSON.stringify(changed) : null]);
       }
-      await client.query('UPDATE ideagit_c_members SET sr_own_done=TRUE, sr_done_at=now() WHERE team_code=$1 AND participant_id=$2', [code, pid]);
-      const left = (await client.query('SELECT count(*)::int AS c FROM ideagit_c_members WHERE team_code=$1 AND NOT sr_own_done', [code])).rows[0].c;
-      if (!left) await client.query(`UPDATE ideagit_c_teams SET phase='finished', finished_at=now() WHERE team_code=$1 AND phase='self_report'`, [code]);
+      await client.query(`UPDATE ideagit_c_members SET ${round === 1 ? 'sr_r1_done' : 'sr_r2_done'}=TRUE WHERE team_code=$1 AND participant_id=$2`, [code, pid]);
+      const left = (await client.query(`SELECT count(*)::int AS c FROM ideagit_c_members WHERE team_code=$1 AND NOT ${round === 1 ? 'sr_r1_done' : 'sr_r2_done'}`, [code])).rows[0].c;
+      if (!left) {   // both members have answered: on to the joint step
+        if (round === 1) {
+          await client.query(`UPDATE ideagit_c_teams SET sr_stage='reflect', sr_step=0 WHERE team_code=$1`, [code]);
+          await client.query(`INSERT INTO ideagit_c_joint_log (team_code,stage,step) VALUES ($1,'reflect',0)`, [code]);
+        } else {
+          const n = (await client.query(`SELECT COALESCE(sum(jsonb_array_length(changed_questions)),0)::int AS n FROM ideagit_c_selfreport WHERE team_code=$1 AND round=2`, [code])).rows[0].n;
+          if (n > 0) {
+            await client.query(`UPDATE ideagit_c_teams SET sr_stage='chg', sr_step=0, sr_chg_count=$2 WHERE team_code=$1`, [code, n]);
+            await client.query(`INSERT INTO ideagit_c_joint_log (team_code,stage,step) VALUES ($1,'chg',0)`, [code]);
+          } else await client.query(`UPDATE ideagit_c_teams SET phase='finished', finished_at=now(), sr_chg_count=0 WHERE team_code=$1`, [code]);
+        }
+        await client.query(`UPDATE ideagit_c_members SET sr_ack_stage=NULL, sr_ack_step=-1 WHERE team_code=$1`, [code]);
+      }
+      await client.query('COMMIT');
+    } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
+    res.json({ ok: true });
+  }));
+
+  // A joint step (reflection per idea, reflection per changed answer): it moves on when BOTH members have pressed Next.
+  app.post('/api/c/sr/joint-next', need, wrap(async (req, res) => {
+    const b = req.body || {}, pid = cleanPid(b.pid), code = str(b.code, 30), stage = str(b.stage, 10), step = Number(b.step);
+    if (!(await isMember(code, pid))) return bad(res, 'You are not a member of this team.', 403);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const t = (await client.query('SELECT phase, sr_stage, sr_step, sr_chg_count FROM ideagit_c_teams WHERE team_code=$1 FOR UPDATE', [code])).rows[0];
+      if (!t || t.phase !== 'self_report' || t.sr_stage !== stage || t.sr_step !== step || !['reflect', 'chg'].includes(stage)) { await client.query('ROLLBACK'); return res.json({ ok: true, stale: true }); }
+      await client.query('UPDATE ideagit_c_members SET sr_ack_stage=$3, sr_ack_step=$4 WHERE team_code=$1 AND participant_id=$2', [code, pid, stage, step]);
+      const left = (await client.query('SELECT count(*)::int AS c FROM ideagit_c_members WHERE team_code=$1 AND NOT (sr_ack_stage=$2 AND sr_ack_step=$3)', [code, stage, step])).rows[0].c;
+      if (!left) {
+        const nIdeas = (await client.query('SELECT count(*)::int AS c FROM ideagit_c_nodes WHERE team_code=$1 AND is_finalized AND NOT deleted', [code])).rows[0].c;
+        const total = 1 + (stage === 'reflect' ? nIdeas : t.sr_chg_count);   // step 0 is the landing page
+        if (step + 1 < total) {
+          await client.query('UPDATE ideagit_c_teams SET sr_step=$2 WHERE team_code=$1', [code, step + 1]);
+          await client.query('INSERT INTO ideagit_c_joint_log (team_code,stage,step) VALUES ($1,$2,$3)', [code, stage, step + 1]);
+        } else if (stage === 'reflect') {
+          await client.query(`UPDATE ideagit_c_teams SET sr_stage='r2', sr_step=0 WHERE team_code=$1`, [code]);
+          await client.query(`INSERT INTO ideagit_c_joint_log (team_code,stage,step) VALUES ($1,'r2',0)`, [code]);
+        } else await client.query(`UPDATE ideagit_c_teams SET phase='finished', finished_at=now() WHERE team_code=$1`, [code]);
+        await client.query(`UPDATE ideagit_c_members SET sr_ack_stage=NULL, sr_ack_step=-1 WHERE team_code=$1`, [code]);
+      }
       await client.query('COMMIT');
     } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }
     res.json({ ok: true });
@@ -365,8 +457,8 @@ function register(app, adminAuth) {
   // CSV exports for the researchers (same password as /admin):  /admin/c/teams.csv, members, nodes, influence, ownership, tag_log
   app.get('/admin/c/:name.csv', adminAuth, need, wrap(async (req, res) => {
     const name = req.params.name;
-    if (!['teams', 'members', 'nodes', 'influence', 'ownership', 'tag_log'].includes(name)) return bad(res, 'Unknown table.', 404);
-    const order = { nodes: 'team_code, created_at_ms', tag_log: 'id', teams: 'created_at' }[name] || 'team_code';
+    if (!['teams', 'members', 'nodes', 'influence', 'selfreport', 'ownership', 'tag_log', 'joint_log'].includes(name)) return bad(res, 'Unknown table.', 404);
+    const order = { nodes: 'team_code, created_at_ms', tag_log: 'id', joint_log: 'id', teams: 'created_at' }[name] || 'team_code';
     const rows = (await q(`SELECT * FROM ideagit_c_${name} ORDER BY ${order}`)).rows;
     const cols = rows.length ? Object.keys(rows[0]) : [];
     const csv = [cols.join(',')].concat(rows.map(r => cols.map(c => csvCell(r[c])).join(','))).join('\n');

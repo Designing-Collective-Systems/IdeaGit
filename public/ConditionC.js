@@ -30,7 +30,7 @@ const PALETTE = ['#2563eb','#db2777','#059669','#d97706','#7c3aed','#0891b2','#d
 
 // ── Team state ────────────────────────────────────────────────
 const T = { code:null, phase:'lobby', createdBy:null, members:[], done:{active:false}, infl:[], inflSig:'[]', msig:'',
-            since:0, inIdeation:false, busy:false, timer:null, firstPoll:true, declineSeen:0, doneSig:'' };
+            since:0, inIdeation:false, sr:{stage:'r1',step:0,chg_count:0}, answers:[], busy:false, timer:null, firstPoll:true, declineSeen:0, doneSig:'' };
 const _gone = new Set();   // ids this page discarded (a late poll must not bring them back)
 
 function canon(v){
@@ -45,81 +45,48 @@ async function api(path,body){
     return {ok:r.ok,status:r.status,data:data||{}};
   }catch(e){ return {ok:false,status:0,data:{error:'Network error. Please check your connection.'}}; }
 }
-const bare = p => String(p).replace(/^\s*pid\s*/i,'');
-const pidLabel = p => 'PID '+bare(p);
-const pidsLabel = list => list.length===1 ? pidLabel(list[0]) : 'PIDs '+list.map(bare).join(', ');
+const bare = p => String(p);            // participant ids are assigned by the server: T<team>.1 / T<team>.2
+const pidLabel = p => String(p);
+const pidsLabel = list => list.length<=1 ? list.join('') : list.slice(0,-1).join(', ')+' and '+list[list.length-1];
 const me = () => S.participantId;
 function memberColor(pid){ const i=T.members.findIndex(m=>m.pid===pid); return PALETTE[(i<0?0:i)%PALETTE.length]; }
 
 // ============================================================
-//  1. Landing → team screen (create / join) → lobby
+//  1. Landing: type the Team ID. The server puts you in the team of two and gives you your participant ID (T1.1 / T1.2).
 // ============================================================
 document.addEventListener('DOMContentLoaded', initLanding);
-window.beginStudy = function(){
+const normTeam = id => String(id).trim().toUpperCase().replace(/\s+/g,'');
+function savedPid(code){ try{ return sessionStorage.getItem('ideaforestC_pid_'+code)||''; }catch(e){ return ''; } }
+function savePid(code,pid){ try{ sessionStorage.setItem('ideaforestC_pid_'+code,pid); }catch(e){} }
+function landingErr(msg){ const e=$('c-landing-err'); if(e){ e.textContent=msg; e.style.display=msg?'block':'none'; } }
+window.beginStudy = async function(){
   const input=$('participant-id-input'); const id=(input&&input.value||'').trim(); if(!id) return;
-  S.participantId=id;
-  $('page-landing').style.display='none'; $('page-team').style.display='flex';
-  showTeamChoice();
+  landingErr('');
+  const btn=$('btn-begin'); btn.disabled=true;
+  await joinTeam(id,savedPid(normTeam(id)));
+  btn.disabled=!input.value.trim();
 };
-const logoHtml='<h1 class="landing-title">IdeaForest<img class="brand-icon brand-icon-lg" src="icon.svg" alt=""></h1>';
-function teamCard(html){ $('c-team-card').innerHTML=logoHtml+html; }
-function savedCode(){ try{ return sessionStorage.getItem('ideaforestC_'+me())||''; }catch(e){ return ''; } }
-function saveCode(c){ try{ sessionStorage.setItem('ideaforestC_'+me(),c); }catch(e){} }
-
-function showTeamChoice(){
-  const old=savedCode();
-  teamCard(`<p class="landing-label">Participant ID: <strong>${esc(me())}</strong></p>
-    <p class="c-lead">Do you want to create a new team or join a team?</p>
-    <div class="c-choice">
-      <button class="btn btn-primary" id="c-create">Create a team</button>
-      <button class="btn btn-outline" id="c-join">Join a team</button>
-    </div>
-    ${old?`<p class="c-small">Were you disconnected? <a href="#" id="c-rejoin">Rejoin team ${esc(old)}</a></p>`:''}
-    <p class="field-error" id="c-team-err" style="display:none"></p>`);
-  $('c-create').onclick=createTeam; $('c-join').onclick=showJoin;
-  if(old) $('c-rejoin').onclick=e=>{ e.preventDefault(); joinTeam(old); };
+async function joinTeam(teamId,pid){
+  const r=await api('/api/c/team/join',{team_id:teamId,pid:pid||''});
+  if(r.ok){ startAs(r.data.code,r.data.pid); return; }
+  if(r.data.full){ showFull(teamId,r.data.members||[]); return; }
+  landingErr(r.data.error||'Could not join the team.');
+  if($('page-landing').style.display==='none'){ $('page-team').style.display='none'; $('page-landing').style.display=''; }
 }
-function teamErr(msg){ const e=$('c-team-err'); if(e){ e.textContent=msg; e.style.display=msg?'block':'none'; } }
-async function createTeam(){
-  $('c-create').disabled=true;
-  const r=await api('/api/c/team/create',{pid:me()});
-  if(!r.ok){ $('c-create').disabled=false; teamErr(r.data.error||'Could not create a team.'); return; }
-  enterLobby(r.data.code);
-}
-function showJoin(){
-  teamCard(`<p class="landing-label">Participant ID: <strong>${esc(me())}</strong></p>
-    <label class="landing-label" for="c-code-in">Enter the team number</label>
-    <input type="text" id="c-code-in" class="field-input c-code-input" maxlength="12" inputmode="numeric" autocomplete="off" spellcheck="false"/>
-    <p class="field-error" id="c-team-err" style="display:none"></p>
-    <div class="c-choice"><button class="btn btn-primary" id="c-join-go" disabled>Join</button><button class="btn btn-outline" id="c-back">Back</button></div>`);
-  const inp=$('c-code-in'), go=$('c-join-go');
-  inp.addEventListener('input',()=>{ go.disabled=!inp.value.trim(); });
-  inp.addEventListener('keydown',e=>{ if(e.key==='Enter'&&inp.value.trim()) joinTeam(inp.value.trim()); });
-  go.onclick=()=>joinTeam(inp.value.trim()); $('c-back').onclick=showTeamChoice; inp.focus();
-}
-async function joinTeam(code){
-  const r=await api('/api/c/team/join',{pid:me(),code});
-  if(!r.ok){ if($('c-team-err')) teamErr(r.data.error||'Could not join the team.'); else { showTeamChoice(); teamErr(r.data.error||'Could not join the team.'); } return; }
-  enterLobby(r.data.code);
-}
-function enterLobby(code){
-  T.code=code; saveCode(code); T.phase='lobby'; T.msig=''; _lobbySig='';
-  teamCard('<p class="c-lead">Loading your team…</p>');
+function startAs(code,pid){
+  T.code=code; S.participantId=pid; savePid(code,pid);
+  $('page-landing').style.display='none'; $('page-team').style.display='none';
   startPolling(); pollOnce();
 }
-let _lobbySig='';
-function renderLobby(){
-  const creator=T.createdBy===me();
-  const sig=canon([T.members.map(m=>[m.pid,m.online]),T.createdBy]); if(sig===_lobbySig&&$('c-code-big')) return; _lobbySig=sig;
-  const list=T.members.map(m=>`<li><span class="c-dot" style="background:${memberColor(m.pid)}${m.online?'':';opacity:.35'}"></span>${esc(pidLabel(m.pid))}${m.pid===me()?' <span class="c-tagline">(you)</span>':''}${m.pid===T.createdBy?' <span class="c-tagline">· created the team</span>':''}</li>`).join('');
-  teamCard(`<p class="c-lead">${creator?'Share this team number with the other participant(s):':'You are in this team:'}</p>
-    <div class="c-code" id="c-code-big">${esc(T.code)}</div>
-    <div class="c-members-title">Team members (${T.members.length})</div>
-    <ul class="c-members">${list}</ul>
-    ${creator
-      ?`<p class="c-small">Wait until everyone has joined, then press Start. People can also join later with the number.</p><button class="btn btn-green c-start" id="c-start">Start</button>`
-      :`<p class="c-small">Waiting for ${esc(pidLabel(T.createdBy||''))} to start the session…</p>`}`);
-  const s=$('c-start'); if(s) s.onclick=async()=>{ s.disabled=true; const r=await api('/api/c/team/start',{code:T.code,pid:me()}); if(!r.ok){ s.disabled=false; toast(r.data.error||'Could not start.','var(--red)'); } else pollOnce(); };
+// A third person (or a member who lost the page) lands on a full team: they can come back as one of the two members
+function showFull(teamId,members){
+  $('page-landing').style.display='none'; $('page-team').style.display='flex';
+  $('c-team-card').innerHTML='<h1 class="landing-title">IdeaForest<img class="brand-icon brand-icon-lg" src="icon.svg" alt=""></h1>'+
+    `<p class="c-lead">Team ${esc(normTeam(teamId))} already has two members.</p>
+     <p class="c-small">If you were working in this team and your page was closed or refreshed, choose who you are to continue. Otherwise, please check your Team ID.</p>
+     <div class="c-choice">${members.map(m=>`<button class="btn btn-primary c-rejoin" data-pid="${esc(m)}">I am ${esc(m)}</button>`).join('')}<button class="btn btn-outline" id="c-full-back">Back</button></div>`;
+  document.querySelectorAll('.c-rejoin').forEach(b=>b.onclick=()=>joinTeam(teamId,b.dataset.pid));
+  $('c-full-back').onclick=()=>{ $('page-team').style.display='none'; $('page-landing').style.display=''; };
 }
 
 // ============================================================
@@ -135,35 +102,52 @@ async function pollOnce(){
     handlePoll(r.data);
   }finally{ T.busy=false; }
 }
+function mineM(){ return T.members.find(m=>m.pid===me())||{}; }
+function otherM(){ return T.members.find(m=>m.pid!==me()); }
 function handlePoll(d){
-  T.members=d.members; T.createdBy=d.created_by; T.phase=d.phase; T.done=d.done||{active:false};
-  const msig=canon(d.members.map(m=>[m.pid,m.cur,m.online,m.done_ok,m.infl_done,m.own_done]));
+  T.members=d.members; T.createdBy=d.created_by; T.phase=d.phase; T.done=d.done||{active:false}; T.sr=d.sr||T.sr;
+  const msig=canon(d.members.map(m=>[m.pid,m.cur,m.online,m.ready,m.done_ok,m.infl_done,m.r1_done,m.r2_done,m.ack_stage,m.ack_step]));
   const msigChanged=msig!==T.msig; T.msig=msig;
-  if(!T.inIdeation){
-    if(d.phase==='lobby'){ T.since=d.now_ms; renderLobby(); return; }
-    enterIdeation(); setTimeout(pollOnce,0); return;   // load every node first (since = 0)
-  }
+  if(!T.inIdeation){ enterIdeation(); setTimeout(pollOnce,0); return; }   // load every node first (since = 0)
   let render=ingestNodes(d.nodes); T.since=d.now_ms;
   const isig=canon(d.infl||[]); if(d.infl&&isig!==T.inflSig){ T.infl=d.infl; T.inflSig=isig; render=true; }
+  if(d.answers) T.answers=d.answers;
   if(T.firstPoll){ T.firstPoll=false; T.declineSeen=(d.done.decline&&d.done.decline.ms)||0; }
   if(render) softRefresh(); else if(msigChanged) decorateNodes();
   if(msigChanged) renderTeamBar();
-  if(d.phase==='working'){
-    if(CSR.on){ /* a late change of phase is not expected */ }
-    renderDone(); showDeclineToast();
-  }else{
+  if(d.phase==='instructions'){ renderGate(); return; }
+  hideGate();
+  if(d.phase==='working'){ renderDone(); showDeclineToast(); }
+  else{
     hideDone();
-    if(!CSR.on) startSelfReport();
-    else if(CSR.stage==='wait'&&(msigChanged||CSR.phaseSeen!==d.phase)) renderWait();
-    CSR.phaseSeen=d.phase;
+    if(!CSR.on) startSelfReport(); else renderSR(false);
   }
 }
 function enterIdeation(){
   T.inIdeation=true; T.since=0; T.firstPoll=true;
   $('page-team').style.display='none'; $('page-ideation').style.display='flex';
   startIdeation(); S.participantId=me(); renderTeamBar();
-  if(T.phase==='working'){ _instrAfterDetails=true; openDetailsModal(); }
+  if(!mineM().ready){ _instrAfterDetails=true; openDetailsModal(); }   // the Design challenge, then the IdeaForest instructions
+  else renderGate();
 }
+// Nobody starts: the team begins when both members have read the instructions. Until then this popup stays.
+function renderGate(){
+  const m=mineM(), o=otherM(), box=$('c-wait-modal'); if(!box) return;
+  if(!m.ready){ box.style.display='none'; return; }
+  $('c-wait-sub').textContent=!o?'Your teammate has not joined yet.':(o.ready?'':'Your teammate is still reading.');
+  box.style.display='flex';
+}
+window.updateFinalizedCounter=function(){ const el=$('nav-finalized-count'); if(el){ el.style.display=''; el.textContent=finalizedCount()+' / 3 finalized'; } };
+function hideGate(){ const b=$('c-wait-modal'); if(b) b.style.display='none'; }
+(function(){
+  const base=window.closeInstructions;
+  window.closeInstructions=function(){
+    base();
+    if(!T.inIdeation) return;
+    const m=mineM();
+    if(m&&!m.ready){ m.ready=true; renderGate(); api('/api/c/team/ready',{code:T.code,pid:me()}).then(pollOnce); }
+  };
+})();
 
 // Merge the nodes the server sent into S.nodes. Returns true when something changed on screen.
 function dirtyKey(r){ const c=Object.assign({},r); delete c.contributors; delete c.created_by; return canon(c); }
@@ -405,7 +389,7 @@ window.refreshUI=function(){
   if(!S.nodes.length){ if(!CSR.on) showStart(); }
   else if(draftOpen()){ showStartNote(true); }          // someone is typing an idea: a teammate's new node must not take it away
   else{ showStartNote(false); hideStart(); }
-  renderActions();
+  renderActions(); updateFinalizedCounter();
   const nb=$('a5-newbtn'); if(nb) nb.style.display=(S.nodes.length&&!CSR.on&&!draftOpen())?'':'none';
 };
 // The create-an-idea box sits on the start screen until the first node exists. If a teammate's node arrives while this
@@ -512,8 +496,8 @@ function drawTeamInfluence(svg){
     const pt=p.getPointAtLength(p.getTotalLength()*0.5);
     const tag=document.createElement('div'); tag.className='c-infl-tag';
     tag.style.left=pt.x+'px'; tag.style.top=pt.y+'px';
-    tag.textContent=g.pids.sort().map(pidLabel).join(', ');
-    tag.title=g.pids.map(pidLabel).join(', ')+' selected this influence';
+    tag.textContent=pidsLabel(g.pids.sort());
+    tag.title=pidsLabel(g.pids)+' selected this influence';
     nodesEl.appendChild(tag);
   });
 }
@@ -554,11 +538,11 @@ function renderDone(){
   let btns=[];
   if(d.by===me()){
     title.textContent='Waiting for your team';
-    body.innerHTML=`<p>You said the team is done. Everyone has to agree before the team moves on.</p>${status}`;
+    body.innerHTML=`<p>You said the team is done. Everyone has to agree before the team moves on.</p><p class="c-small">Your team has finalized ${finalizedCount()} idea(s); the task asks for at least three.</p>${status}`;
     btns=[{cls:'btn-outline',label:'Cancel the request',fn:async()=>{ await api('/api/c/done/cancel',{code:T.code,pid:me()}); pollOnce(); }}];
   }else if(!mine.done_ok){
     title.textContent=`${pidLabel(d.by||'')} says the team is done`;
-    body.innerHTML=`<p>Is your team done with the task? Everyone has to agree before the team moves on to the questions.</p>${status}`;
+    body.innerHTML=`<p>Is your team done with the task? Everyone has to agree before the team moves on to the questions.</p><p class="c-small">Your team has finalized ${finalizedCount()} idea(s); the task asks for at least three.</p>${status}`;
     btns=[keep,{cls:'btn-green',label:'Yes, we are done',fn:async()=>{ await api('/api/c/done/respond',{code:T.code,pid:me(),approve:true}); pollOnce(); }}];
   }else{
     title.textContent='Waiting for your team';
@@ -576,15 +560,22 @@ function showDeclineToast(){
 }
 
 // ============================================================
-//  8. Questions after the task, each member on their own. Same screens and wording as Condition A:
-//     influence (pick the finalized ideas that influenced this one), then ownership (+ a written explanation).
-//     The full-screen popup is used for the questions; when a member is done, the shared tree with
-//     everyone's dotted influence lines (tagged with PIDs) and the team's progress is shown.
+//  8. After the task — same sequence as Condition A, for a team of two:
+//     influence (each on their own) → ratings, round 1 (each on their own) → reflection on every idea (TOGETHER)
+//     → ratings, round 2 (each on their own) → reflection on every changed answer of both members (TOGETHER).
+//     The server keeps the two members in step: a joint page moves on only when both have pressed Next,
+//     and the reflection only starts after both have finished the questions.
 // ============================================================
-const CSR={on:false,ideas:[],cand:{},askIdx:[],infl:{},inflSubmitted:false,own:{},expl:{},stage:'intro-infl',p:0,busy:false,hl:null,phaseSeen:null};
-const OWN_Q='To what extent do you feel this idea belongs to you?';
+const CSR={on:false,ideas:[],cand:{},askIdx:[],infl:{},inflDone:false,inflSubmitted:false,a:{1:{},2:{}},seq:null,seqStage:null,p:0,busy:false,acked:null,hl:null,sig:''};
+const QS=[
+  {k:'own',text:'To what extent do you feel this idea belongs to you?',scale:SR_LVL},
+  {k:'own_partner',text:'To what extent do you feel this idea belongs to your team member?',scale:SR_LVL},
+  {k:'dep',text:'To what extent did you depend on the AI to develop this idea?',scale:SR_LVL},
+  {k:'effort',text:'How much effort did you invest in developing this idea?',scale:SR_SCALES.effort}
+];
 const idxOf=n=>CSR.ideas.findIndex(x=>x.id===n.id)+1;
-function csrHide(){ ['newidea-modal','node-modal','modal-confirm','c-done-modal','c-contrib-modal','details-modal','instructions-modal'].forEach(id=>{ const e=$(id); if(e) e.style.display='none'; }); hideTreeTooltip(); }
+const hasInfl=()=>CSR.askIdx.length>0;
+function csrHide(){ ['newidea-modal','node-modal','modal-confirm','c-done-modal','c-contrib-modal','c-wait-modal','details-modal','instructions-modal'].forEach(id=>{ const e=$(id); if(e) e.style.display='none'; }); hideTreeTooltip(); }
 function startSelfReport(){
   if(CSR.on) return; CSR.on=true;
   csrHide(); window.TREE_READONLY=true;
@@ -593,30 +584,48 @@ function startSelfReport(){
   $('c-sr').style.display='flex'; const bd=$('btn-done'); if(bd) bd.style.display='none';
   const ideas=S.nodes.filter(n=>n.isFinalized).sort((a,b)=>srRootTs(a)-srRootTs(b)||(a.ts||0)-(b.ts||0));
   CSR.ideas=ideas; SR={ideas};   // renderSrTree (shared.js) numbers the ideas from SR.ideas
-  ideas.forEach(n=>{ CSR.cand[n.id]=ideas.filter(o=>srCanInfluence(n,o)).map(o=>o.id); CSR.infl[n.id]=CSR.infl[n.id]||{}; CSR.own[n.id]=0; CSR.expl[n.id]=''; });
+  ideas.forEach(n=>{ CSR.cand[n.id]=ideas.filter(o=>srCanInfluence(n,o)).map(o=>o.id); CSR.infl[n.id]=CSR.infl[n.id]||{}; CSR.a[1][n.id]={}; CSR.a[2][n.id]={}; });
   CSR.askIdx=ideas.map((n,i)=>i).filter(i=>CSR.cand[ideas[i].id].length);
-  const mine=T.members.find(m=>m.pid===me())||{};
-  CSR.stage=mine.own_done?'wait':(mine.infl_done||!CSR.askIdx.length)?'intro-own':'intro-infl'; CSR.p=0;
-  if(!CSR.askIdx.length&&!mine.infl_done) api('/api/c/sr/influence',{code:T.code,pid:me(),picks:[]});   // nothing to ask: counts as answered
-  softRefresh(); renderSR();
+  CSR.inflDone=!!mineM().infl_done;
+  if(!CSR.askIdx.length&&!CSR.inflDone){ CSR.inflDone=true; api('/api/c/sr/influence',{code:T.code,pid:me(),picks:[]}); }   // nothing to ask: counts as answered
+  softRefresh(); renderSR(true);
 }
 
-// Landing pages (same layout and wording as Condition A)
-const hasInfl=()=>CSR.askIdx.length>0;
+// ── Landing pages: same layout as Condition A. Each one says clearly whether you work on your own or together. ──
+const MODE={
+  ind:()=>'<div class="c-mode c-mode-ind"><span class="c-mode-badge">On your own</span> You answer this part individually. Your teammate answers on their own screen. Please do not discuss your answers yet.</div>',
+  tog:()=>`<div class="c-mode c-mode-tog"><span class="c-mode-badge">Together</span> You and ${esc(otherM()?otherM().pid:'your teammate')} do this part together, talking out loud. Each of you presses Next; the next page opens when you both have.</div>`
+};
+const Q4_LIST='<ol class="sr-intro-ol"><li>How much do you feel <strong>you own the idea</strong>?</li><li>How much do you feel <strong>your team member owns the idea</strong>?</li><li>How much does the idea <strong>rely on AI</strong>?</li><li>How much <strong>effort</strong> did you put in?</li></ol>';
+const WHY_Q='We are trying to understand how you perceive your AI-assisted ideation. Things like ownership, reliance on AI and effort are difficult to understand from what you did on screen, so we ask you directly. Your answers will help us understand how people’s ideation process influences their perception.';
 const CSR_INTRO={
-  'intro-infl':{lead:()=>THANKS+' We would like to understand how your team’s ideas may have influenced each other.',
+  infl:{mode:'ind',lead:()=>THANKS+' We would like to understand how your team’s ideas may have influenced each other.',
     what:()=>'For each of the <strong>finalized ideas</strong>, we will ask you to select other finalized idea(s) that influenced it.',
     how:()=>'Click on the ideas that influenced the idea shown on the left. If none did, simply press Next.',
-    why:()=>'While brainstorming, an idea can be inspired or influenced by another idea. For example, one idea may have shaped how you or your teammates approached another idea, without anyone ever copying the first idea’s text. These influences are not tracked by the tool since they often occur in one’s mind. We are trying to track such influences. You answer on your own; your teammates answer on their own screens.'},
-  'intro-own':{lead:()=>hasInfl()?'Thank you for telling us how some of the ideas were influenced by other ideas! We would like to understand your perception of your team’s ideas.':THANKS+' We would like to understand your perception of your team’s ideas.',
-    what:()=>'We will ask one question about each of the finalized ideas and ask you to briefly explain your answer: <ol class="sr-intro-ol"><li>How much do you feel <strong>the idea belongs to you</strong>?</li></ol>',
-    how:()=>'Choose the option that best describes how you feel, then write a short explanation. There are no right or wrong answers!',
-    why:()=>'We are trying to understand how you perceive your team’s ideation with AI. Things like ownership are difficult to understand from what you did on screen, so we ask you directly. Your answers will help us understand how people’s ideation process influences their perception. You answer on your own; your teammates answer on their own screens.'}
+    why:()=>'While brainstorming, an idea can be inspired or influenced by another idea. For example, one idea may have shaped how you or your teammate approached another idea, without anyone ever copying the first idea’s text. These influences are not tracked by the tool since they often occur in one’s mind. We are trying to track such influences.'},
+  r1:{mode:'ind',lead:()=>hasInfl()?'Thank you for telling us how some of the ideas were influenced by other ideas! We would like to understand your perception of your ideation process.':THANKS+' We would like to understand your perception of your ideation process.',
+    what:()=>'We will ask four questions about each of the finalized ideas:'+Q4_LIST,
+    how:()=>'Choose the option that best describes how you feel. There are no right or wrong answers!',
+    why:()=>WHY_Q},
+  reflect:{mode:'tog',lead:()=>'Thank you for rating your ideas! We would like to understand how your team’s ideas developed.',
+    what:()=>'For each idea, you and your teammate will reflect together on how the initial idea was created and how it evolved into the final idea.',
+    how:()=>'While looking at the idea tree, please describe out loud, together, how the idea developed, from the start to the final version.',
+    why:()=>'We are trying to understand how your ideas took shape. Much of how an idea develops happens in your head and can’t be seen from what you did on screen, so we ask you to walk us through it. Hearing your own account will help us understand the thought process behind people’s ideation.'},
+  r2:{mode:'ind',lead:()=>'Thank you for reflecting on your ideas! We would like to understand your perception of your ideation process.',
+    what:()=>'We will ask the same four questions again for each of the finalized ideas:'+Q4_LIST,
+    how:()=>'Now that you have reflected upon your ideas and their evolution, could you please rate them again. There are no right or wrong answers!',
+    why:()=>WHY_Q},
+  chg:{mode:'tog',lead:()=>'Thank you for rating your ideas again! We would like to understand why some of the answers changed.',
+    what:()=>'For each answer that differed between the first and second ratings — yours or your teammate’s — you will reflect together on why the answer changed.',
+    how:()=>'We will show one changed answer at a time and tell you whose answer it is. Please say out loud, together, what led to the change.',
+    why:()=>'When an answer changes, hearing your explanation helps us understand why your perception changed.'}
 };
-const stepNo=st=>st==='intro-infl'?1:(hasInfl()?2:1);
+const STEP_ORDER=['infl','r1','reflect','r2','chg'];
+const stepNo=k=>STEP_ORDER.filter(x=>x!=='infl'||hasInfl()).indexOf(k)+1;
 const srRight=()=>document.querySelector('#self-report-modal .sr-right');
 function csrHideLeft(){ $('sr-left').style.display='none'; $('sr-idea-display').innerHTML=''; hideTreeTooltip(); }
 const backBtn=on=>on?'<button class="btn btn-outline" id="c-sr-back">← Back</button>':'';
+const modeTag=m=>`<span class="c-mode-tag c-mode-tag-${m}">${m==='tog'?'Together':'On your own'}</span>`;
 
 // everyone's influence picks: the server's rows, with this member's own picks shown at once
 function allInflRows(){
@@ -628,30 +637,55 @@ function allInflRows(){
 }
 function pidsFor(nid,oid){ return [...new Set(allInflRows().filter(r=>r.node_id===nid&&r.from_node_id===oid).map(r=>r.participant_id))].sort(); }
 
-function renderSR(){
-  const st=CSR.stage;
-  if(st==='wait'){ $('self-report-modal').style.display='none'; hideTreeTooltip(); CSR.hl=null; renderWait(); return; }
-  $('self-report-modal').style.display='flex';
-  if(st==='intro-infl'||st==='intro-own') return renderIntro(st);
-  if(st==='infl') return renderInfl();
-  renderOwn();
+// ── which page is on screen: decided by the server's stage, so both members stay in step ──
+function srSig(){
+  const m=mineM(), o=otherM()||{}, st=T.sr.stage, joint=(st==='reflect'||st==='chg');
+  const waiting=(st==='r1'&&m.r1_done)||(st==='r2'&&m.r2_done);
+  return canon([T.phase,st,T.sr.step,T.sr.chg_count,m.r1_done,m.r2_done,joint?[m.ack_stage,m.ack_step,o.ack_stage,o.ack_step]:0,waiting?[o.r1_done,o.r2_done,o.online]:0,joint?T.answers.length:0]);
 }
-function renderIntro(st){
-  csrHideLeft(); CSR.hl=null;
-  const I=CSR_INTRO[st], P=(l,t)=>`<div class="sr-intro-p"><strong>${l}:</strong> ${t}</div>`;
-  const back=st==='intro-own'&&hasInfl();
-  srRight().innerHTML=`<div class="sr-intro"><div class="sr-intro-card"><div class="sr-intro-step">Step ${stepNo(st)}</div><h2 class="sr-intro-title">${I.lead()}</h2>`
+function renderSR(force){
+  const sig=srSig(); if(!force&&sig===CSR.sig) return; CSR.sig=sig;
+  if(T.phase==='finished'){ renderFinal(); return; }
+  const st=T.sr.stage, m=mineM();
+  if(st==='r1'||st==='r2'){
+    if(st==='r1'?m.r1_done:m.r2_done){ renderWaitPartner(st); return; }
+    if(CSR.seqStage!==st){ CSR.seqStage=st; CSR.seq=localSeq(st); CSR.p=0; }
+    renderLocal(); return;
+  }
+  renderJoint(st);
+}
+function localSeq(st){
+  const s=[];
+  if(st==='r1'){
+    if(hasInfl()&&!CSR.inflDone){ s.push({t:'intro',k:'infl'}); CSR.askIdx.forEach(i=>s.push({t:'infl',i})); }
+    s.push({t:'intro',k:'r1'});
+  }else s.push({t:'intro',k:'r2'});
+  CSR.ideas.forEach((n,i)=>s.push({t:'q',i}));
+  return s;
+}
+function showOverlay(){ $('self-report-modal').style.display='flex'; }
+function renderLocal(){
+  showOverlay();
+  const s=CSR.seq[CSR.p];
+  if(s.t==='intro') renderIntro(s.k,{back:CSR.p>0,next:true});
+  else if(s.t==='infl') renderInfl(s);
+  else renderQ(s);
+}
+function renderIntro(k,opt){
+  csrHideLeft(); CSR.hl=null; showOverlay();
+  const I=CSR_INTRO[k], P=(l,t)=>`<div class="sr-intro-p"><strong>${l}:</strong> ${t}</div>`;
+  srRight().innerHTML=`<div class="sr-intro"><div class="sr-intro-card"><div class="sr-intro-step">Step ${stepNo(k)}</div>${MODE[I.mode]()}<h2 class="sr-intro-title">${I.lead()}</h2>`
     +P('What will you do',I.what())+P('How will you do it',I.how())
     +`<details class="sr-why"><summary>How will this help our research</summary><div class="sr-intro-p">${I.why()}</div></details>`
-    +`<div class="sr-foot">${backBtn(back)}<button class="btn btn-primary" id="c-sr-next">Next →</button></div></div></div>`;
+    +`<div class="sr-foot">${backBtn(opt.back)}${opt.foot||'<button class="btn btn-primary" id="c-sr-next">Next →</button>'}</div></div></div>`;
   wireSR();
 }
-function renderInfl(){
+function renderInfl(s){
   csrHideLeft();
-  const n=CSR.ideas[CSR.askIdx[CSR.p]], N=CSR.ideas.length; CSR.hl=n.id;
+  const n=CSR.ideas[s.i], N=CSR.ideas.length; CSR.hl=n.id;
   const cards=CSR.cand[n.id].map(oid=>{ const o=CSR.ideas.find(x=>x.id===oid), on=!!CSR.infl[n.id][oid];
     return `<div class="sr-infl-card sr-selectable${on?' sr-selected':''}" data-oid="${oid}"><div class="sr-infl-num">Idea ${idxOf(o)}</div><div class="sr-infl-body">${esc(o.body||'')}</div></div>`; }).join('');
-  srRight().innerHTML=`<div class="sr-right-header"><div class="sr-step-indicator">Idea ${idxOf(n)} of ${N}</div></div>
+  srRight().innerHTML=`<div class="sr-right-header"><div class="sr-step-indicator">Idea ${idxOf(n)} of ${N} ${modeTag('ind')}</div></div>
     <div class="sr-page" style="display:flex;min-height:0">
       <p class="sr-q-label">Please select the ideas on the right that influenced the origin of the idea on the left. If none, press next.</p>
       <div class="sr-infl-wrap">
@@ -666,27 +700,26 @@ function renderInfl(){
   inflLog(); wireSR();
 }
 function inflLog(){
-  const el=$('sr-infl-log'); if(!el) return; const n=CSR.ideas[CSR.askIdx[CSR.p]];
+  const el=$('sr-infl-log'); if(!el) return; const s=CSR.seq[CSR.p]; if(!s||s.t!=='infl') return; const n=CSR.ideas[s.i];
   el.innerHTML=CSR.ideas.map(o=>CSR.infl[n.id][o.id]?`<div class="sr-infl-log-line">Idea ${idxOf(o)} influenced Idea ${idxOf(n)}</div>`:'').join('');
 }
-function renderOwn(){
-  const n=CSR.ideas[CSR.p], N=CSR.ideas.length; CSR.hl=n.id;
-  const a=CSR.own[n.id];
-  $('sr-idea-tabs').innerHTML=CSR.ideas.map((x,i)=>`<div class="sr-idea-tab${x.id===n.id?' sr-idea-active':' sr-tab-off'}" style="cursor:default">Idea ${i+1}</div>`).join('');
-  srRight().innerHTML=`<div class="sr-right-header"><div class="sr-step-indicator">Idea ${CSR.p+1} of ${N}</div></div>
+function setTabs(n){ $('sr-idea-tabs').innerHTML=CSR.ideas.map(x=>`<div class="sr-idea-tab${x.id===n.id?' sr-idea-active':' sr-tab-off'}" style="cursor:default">Idea ${idxOf(x)}</div>`).join(''); }
+function renderQ(s){
+  const n=CSR.ideas[s.i], N=CSR.ideas.length, round=T.sr.stage==='r1'?1:2, a=CSR.a[round][n.id]; CSR.hl=n.id;
+  const last=CSR.p===CSR.seq.length-1;
+  setTabs(n);
+  srRight().innerHTML=`<div class="sr-right-header"><div class="sr-step-indicator">Idea ${s.i+1} of ${N} ${modeTag('ind')}</div></div>
     <div class="sr-page" style="display:flex">
-      <div class="sr-q-block"><p class="sr-q-label">1. ${OWN_Q}</p>
-        ${SR_LVL.map((l,v)=>`<label class="sr-opt"><input type="radio" name="c-own" value="${v+1}" ${a===v+1?'checked':''}> ${l}</label>`).join('')}</div>
-      <div class="sr-q-block"><p class="sr-q-label">2. Please provide a brief explanation for your answer:</p>
-        <textarea id="c-sr-expl" class="field-textarea" rows="5" placeholder="Type your explanation here…">${esc(CSR.expl[n.id])}</textarea></div>
-      <div class="sr-foot">${backBtn(true)}<button class="btn btn-primary" id="c-sr-next" disabled>${CSR.p===N-1?'Finish':'Next →'}</button></div>
+      ${QS.map((q,x)=>`<div class="sr-q-block"><p class="sr-q-label">${x+1}. ${q.text}</p>`
+        +q.scale.map((l,v)=>`<label class="sr-opt"><input type="radio" name="c-${q.k}" value="${v+1}" ${a[q.k]===v+1?'checked':''}> ${l}</label>`).join('')+'</div>').join('')}
+      <div class="sr-foot">${backBtn(CSR.p>0)}<button class="btn btn-primary" id="c-sr-next" disabled>${last?'Finish':'Next →'}</button></div>
     </div>`;
   showLeftTree(n); wireSR();
 }
-// left side: the idea's final text and its tree; the ideas that influenced it (anyone's pick) sit beside it with dotted lines tagged by PID
+// left side: the idea's final text and its tree; the ideas that influenced it (anyone's pick) sit beside it with dotted lines tagged by participant ID
 function showLeftTree(n){
   hideTreeTooltip();
-  const left=$('sr-left'); left.style.display='flex'; $('sr-sub-tabs').style.display='none';
+  const left=$('sr-left'); left.style.display='flex'; $('sr-sub-tabs').style.display='none'; setTabs(n);
   let fb=$('sr-final-banner');
   if(!fb){ fb=document.createElement('div'); fb.id='sr-final-banner'; fb.style.cssText='flex-shrink:0;max-height:28%;overflow:auto;padding:10px 16px;background:var(--surface);border-bottom:1px solid var(--border);font-size:0.95rem;line-height:1.5'; const d=$('sr-idea-display'); d.parentNode.insertBefore(fb,d); }
   fb.style.display=''; fb.innerHTML=`<strong>Final idea:</strong> ${esc(n.body||'')}`;
@@ -698,58 +731,116 @@ function showLeftTree(n){
   insp.slice().sort((a,b)=>idxOf(a.o)-idxOf(b.o)).forEach((g,i)=>{   // lines are drawn in idea-number order
     const p=paths[i]; if(!p) return; const pt=p.getPointAtLength(p.getTotalLength()*0.5);
     const tag=document.createElement('div'); tag.className='c-infl-tag'; tag.style.left=pt.x+'px'; tag.style.top=pt.y+'px';
-    tag.textContent=pidsFor(n.id,g.o.id).map(pidLabel).join(', '); nodesEl.appendChild(tag);
+    tag.textContent=pidsLabel(pidsFor(n.id,g.o.id)); nodesEl.appendChild(tag);
   });
 }
+
+// ── joint pages (reflection per idea / per changed answer) ──
+const ansOf=(round,nid,pid)=>T.answers.find(r=>r.round===round&&r.node_id===nid&&r.participant_id===pid)||{};
+const fmt=(q,v)=>v?q.scale[v-1]:'(no answer)';
+function chgItems(){
+  const out=[];
+  CSR.ideas.forEach((n,i)=>QS.forEach(q=>T.members.forEach(m=>{
+    const x=ansOf(1,n.id,m.pid)[q.k], y=ansOf(2,n.id,m.pid)[q.k];
+    if(x!=null&&y!=null&&x!==y) out.push({i,q,pid:m.pid,old:fmt(q,x),nw:fmt(q,y)});
+  })));
+  return out;
+}
+function renderJoint(st){
+  showOverlay();
+  const step=T.sr.step, m=mineM(), o=otherM()||{}, N=CSR.ideas.length;
+  const total=1+(st==='reflect'?N:T.sr.chg_count), last=step===total-1;
+  const iAcked=(m.ack_stage===st&&m.ack_step===step)||(CSR.acked&&CSR.acked.stage===st&&CSR.acked.step===step);
+  const oAcked=o.ack_stage===st&&o.ack_step===step;
+  const status=iAcked?`<span class="c-wait-note">Waiting for ${esc(o.pid||'your teammate')} to press Next…</span>`:(oAcked?`<span class="c-wait-note">${esc(o.pid)} is ready. Press Next when you are.</span>`:'');
+  const nextBtn=`<button class="btn btn-primary" id="c-sr-next" ${iAcked?'disabled':''}>${last?'Finish':'Next →'}</button>`;
+  if(step===0){ renderIntro(st,{back:false,foot:status+nextBtn}); wireJoint(st,step); return; }
+  let item=null, n;
+  if(st==='reflect') n=CSR.ideas[step-1];
+  else{ item=chgItems()[step-1]; n=item?CSR.ideas[item.i]:null; }
+  if(!n){ srRight().innerHTML='<div class="sr-intro"><div class="sr-intro-card"><h2 class="sr-intro-title">Loading…</h2></div></div>'; csrHideLeft(); return; }
+  CSR.hl=n.id;
+  let head,body;
+  if(st==='reflect'){
+    head=`Reflection · Idea ${step} of ${N} ${modeTag('tog')}`;
+    body=`<p class="sr-q-label">While looking at the idea tree, please speak out loud <strong>together</strong> about how the idea developed, from the start to the final version.</p>
+          <p class="c-small">Talk it through with ${esc(o.pid||'your teammate')}. When you both are ready, each of you presses Next. The next idea opens once you both have.</p>`;
+  }else{
+    const mine=item.pid===me(), who=mine?`${esc(item.pid)} (you)`:`${esc(item.pid)} (your teammate)`;
+    const other=T.members.find(x=>x.pid!==item.pid);
+    head=`Idea ${item.i+1} · Reflection on changed answer ${step} of ${T.sr.chg_count} ${modeTag('tog')}`;
+    body=`<div class="c-who">Whose answer: <strong>${who}</strong></div>
+          <p class="sr-q-label">${esc(item.q.text)}</p>
+          ${item.q.k==='own_partner'?`<p class="c-small">(${esc(item.pid)} answered this question about ${esc(other?other.pid:'their teammate')}.)</p>`:''}
+          <p style="font-size:0.95rem">${esc(item.pid)}’s response shifted from “${esc(item.old)}” to “${esc(item.nw)}”.</p>
+          <p class="sr-q-label">Please reflect out loud, together, on what led ${mine?'you':esc(item.pid)} to change ${mine?'your':'their'} answer.</p>
+          <p class="c-small">When you both are ready, each of you presses Next. The next changed answer opens once you both have.</p>`;
+  }
+  setTabs(n);
+  srRight().innerHTML=`<div class="sr-right-header"><div class="sr-step-indicator">${head}</div></div><div class="sr-page" style="display:flex">${body}<div class="sr-foot">${status}${nextBtn}</div></div>`;
+  showLeftTree(n); wireJoint(st,step);
+}
+function wireJoint(st,step){
+  const nx=$('c-sr-next'); if(!nx) return;
+  nx.onclick=async()=>{
+    if(CSR.busy) return; CSR.busy=true; nx.disabled=true; CSR.acked={stage:st,step};
+    const r=await api('/api/c/sr/joint-next',{code:T.code,pid:me(),stage:st,step}); CSR.busy=false;
+    if(!r.ok){ CSR.acked=null; toast(r.data.error||'Could not continue. Please try again.','var(--red)'); nx.disabled=false; return; }
+    renderSR(true); pollOnce();
+  };
+}
+
+// ── answering on your own ──
 function wireSR(){
-  const st=CSR.stage, N=CSR.ideas.length, nx=$('c-sr-next'), bk=$('c-sr-back');
-  if(st==='infl'){
+  const s=CSR.seq&&CSR.seq[CSR.p], nx=$('c-sr-next'), bk=$('c-sr-back');
+  if(!s||T.sr.stage==='reflect'||T.sr.stage==='chg') return;
+  if(s.t==='infl'){
     document.querySelectorAll('.sr-infl-card').forEach(el=>el.onclick=()=>{
-      const n=CSR.ideas[CSR.askIdx[CSR.p]], oid=el.dataset.oid;
+      const n=CSR.ideas[s.i], oid=el.dataset.oid;
       if(CSR.infl[n.id][oid]) delete CSR.infl[n.id][oid]; else CSR.infl[n.id][oid]=true;
       el.classList.toggle('sr-selected',!!CSR.infl[n.id][oid]); inflLog();
     });
   }
-  if(st==='own'){
-    const n=CSR.ideas[CSR.p], ta=$('c-sr-expl');
-    const upd=()=>{ nx.disabled=!(CSR.own[n.id]&&CSR.expl[n.id].trim()); };
-    document.querySelectorAll('input[name="c-own"]').forEach(r=>r.onchange=()=>{ CSR.own[n.id]=+r.value; upd(); });
-    ta.oninput=()=>{ CSR.expl[n.id]=ta.value; upd(); }; upd();
+  if(s.t==='q'){
+    const round=T.sr.stage==='r1'?1:2, a=CSR.a[round][CSR.ideas[s.i].id];
+    const upd=()=>{ nx.disabled=!QS.every(q=>a[q.k]); };
+    QS.forEach(q=>document.querySelectorAll(`input[name="c-${q.k}"]`).forEach(r=>r.onchange=()=>{ a[q.k]=+r.value; upd(); }));
+    upd();
   }
-  if(bk) bk.onclick=()=>{
-    if(st==='infl'){ if(CSR.p>0) CSR.p--; else CSR.stage='intro-infl'; }
-    else if(st==='own'){ if(CSR.p>0) CSR.p--; else CSR.stage='intro-own'; }
-    else if(st==='intro-own'){ CSR.stage='infl'; CSR.p=CSR.askIdx.length-1; }
-    renderSR();
-  };
+  if(bk) bk.onclick=()=>{ if(CSR.p>0){ CSR.p--; renderLocal(); } };
   if(nx) nx.onclick=async()=>{
     if(CSR.busy) return;
-    if(st==='intro-infl'){ CSR.stage='infl'; CSR.p=0; renderSR(); return; }
-    if(st==='infl'){
-      if(CSR.p<CSR.askIdx.length-1){ CSR.p++; renderSR(); return; }
+    const st=T.sr.stage;
+    if(s.t==='infl'&&CSR.seq[CSR.p+1]&&CSR.seq[CSR.p+1].t==='infl'){ CSR.p++; renderLocal(); return; }
+    if(s.t==='infl'){   // last influence page: save everyone's picks of this member
       CSR.busy=true; nx.disabled=true;
       const picks=[]; CSR.ideas.forEach(n=>CSR.cand[n.id].forEach(oid=>picks.push({node_id:n.id,from_node_id:oid,checked:!!CSR.infl[n.id][oid]})));
       const r=await api('/api/c/sr/influence',{code:T.code,pid:me(),picks}); CSR.busy=false;
       if(!r.ok){ toast(r.data.error||'Could not save your answers. Please try again.','var(--red)'); nx.disabled=false; return; }
-      CSR.inflSubmitted=true; CSR.stage='intro-own'; CSR.p=0; renderSR(); pollOnce(); return;
+      CSR.inflSubmitted=true; CSR.inflDone=true; CSR.p++; renderLocal(); pollOnce(); return;
     }
-    if(st==='intro-own'){ CSR.stage='own'; CSR.p=0; renderSR(); return; }
-    if(st==='own'){
-      if(CSR.p<N-1){ CSR.p++; renderSR(); return; }
-      CSR.busy=true; nx.disabled=true;
-      const answers=CSR.ideas.map(n=>({node_id:n.id,own:CSR.own[n.id],explanation:CSR.expl[n.id].trim()}));
-      const r=await api('/api/c/sr/ownership',{code:T.code,pid:me(),answers}); CSR.busy=false;
-      if(!r.ok){ toast(r.data.error||'Could not save your answers. Please try again.','var(--red)'); nx.disabled=false; return; }
-      CSR.stage='wait'; renderSR(); pollOnce();
-    }
+    if(s.t==='intro'||CSR.p<CSR.seq.length-1){ CSR.p++; renderLocal(); return; }
+    // last rating page: save this member's round
+    CSR.busy=true; nx.disabled=true;
+    const round=st==='r1'?1:2;
+    const answers=CSR.ideas.map(n=>Object.assign({node_id:n.id},CSR.a[round][n.id]));
+    const r=await api('/api/c/sr/round',{code:T.code,pid:me(),round,answers}); CSR.busy=false;
+    if(!r.ok){ toast(r.data.error||'Could not save your answers. Please try again.','var(--red)'); nx.disabled=false; return; }
+    const m=mineM(); if(round===1) m.r1_done=true; else m.r2_done=true;
+    renderSR(true); pollOnce();
   };
 }
-// After the questions: the shared tree with everyone's dotted lines, and who has finished
-function renderWait(){
-  const fin=T.phase==='finished';
-  $('c-sr').innerHTML=`<div class="c-sr-scroll"><div class="c-sr-card"><h2>${fin?'Everyone has finished. Thank you!':'Thank you! Your answers are saved.'}</h2>
+// Finished with this round, the teammate has not: wait. Reflection only starts after BOTH have answered.
+function renderWaitPartner(st){
+  csrHideLeft(); CSR.hl=null; showOverlay();
+  const o=otherM()||{}, done=st==='r1'?o.r1_done:o.r2_done;
+  srRight().innerHTML=`<div class="sr-intro"><div class="sr-intro-card"><h2 class="sr-intro-title">Thank you! Your answers are saved.</h2>
+    <p class="sr-intro-p">${done?'Your teammate has finished too. Loading the next step…':`Waiting for ${esc(o.pid||'your teammate')} to finish answering. ${st==='r1'?'Once you both have, you will reflect on your ideas <strong>together</strong>.':'Once you both have, you will go through the answers that changed <strong>together</strong>.'}`}</p></div></div>`;
+}
+// Everything is done: the shared tree with everyone's dotted lines (tagged with participant IDs)
+function renderFinal(){
+  $('self-report-modal').style.display='none'; hideTreeTooltip(); CSR.hl=null;
+  $('c-sr').innerHTML=`<div class="c-sr-scroll"><div class="c-sr-card"><h2>All done. Thank you!</h2>
     <p>${esc(THANKS)}</p>
-    ${fin?'':'<p>Waiting for the rest of your team to finish their questions:</p>'}
-    <ul class="c-done-list">${T.members.map(m=>`<li>${m.own_done?'✓':'•'} ${esc(pidLabel(m.pid))}${m.pid===me()?' (you)':''} <span class="c-tagline">${m.own_done?'finished':'answering…'}</span></li>`).join('')}</ul>
-    <p class="c-sr-why">The dotted lines on the tree show which ideas influenced which, tagged with the PID of everyone who selected them.</p></div></div>`;
+    <p class="c-sr-why">The dotted lines on the tree show which ideas influenced which, tagged with the ID of everyone who selected them.</p></div></div>`;
 }
