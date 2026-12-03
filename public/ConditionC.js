@@ -404,7 +404,7 @@ function showStartNote(on){
   if(!on){ if(n) n.remove(); return; }
   if(n) return;
   n=document.createElement('div'); n.id='c-start-note'; n.className='c-start-note';
-  n.innerHTML='Your team has added ideas to the tree. Your draft is kept. <a href="#" id="c-start-view">View the idea tree</a> (you can come back to your draft with “+ New Idea”).';
+  n.innerHTML='Your teammate has created an idea. <a href="#" id="c-start-view">Click here</a> to view the idea they created. You can access your current draft by clicking on the “+ New Idea” button.';
   st.insertBefore(n,st.firstChild);
   $('c-start-view').onclick=e=>{ e.preventDefault(); n.remove(); hideStart(); refreshUI(); };
 }
