@@ -770,6 +770,19 @@ function renderJoint(st){
   else{ item=chgItems()[step-1]; n=item?CSR.ideas[item.i]:null; }
   if(!n){ srRight().innerHTML='<div class="sr-intro"><div class="sr-intro-card"><h2 class="sr-intro-title">Loading…</h2></div></div>'; csrHideLeft(); return; }
   CSR.hl=n.id;
+  if(st==='reflect'&&!(CSR.readSeen=CSR.readSeen||{})[step]){   // first, read the teammate's answers for this idea (only on your own screen); Next then shows the reflection page
+    const ta=ansOf(1,n.id,o.pid);
+    setTabs(n);
+    srRight().innerHTML=`<div class="sr-right-header"><div class="sr-step-indicator">Reflection · Idea ${step} of ${N}</div></div>
+      <div class="sr-page" style="display:flex">
+        <p class="sr-q-label">Here are the answers submitted by your team member. Please read their responses before clicking next.</p>
+        ${QS.map((q,x)=>`<div class="sr-q-block"><p class="sr-q-label">${x+1}. ${q.text}</p><p class="c-ans">${esc(fmt(q,ta[q.k]))}</p></div>`).join('')}
+        <div class="sr-foot"><button class="btn btn-primary" id="c-sr-read-next">Next →</button></div>
+      </div>`;
+    showLeftTree(n);
+    $('c-sr-read-next').onclick=()=>{ CSR.readSeen[step]=true; renderSR(true); };
+    return;
+  }
   let head,body;
   if(st==='reflect'){
     head=`Reflection · Idea ${step} of ${N}`;

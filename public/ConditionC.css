@@ -94,7 +94,8 @@ body.c-sr-mode #sr-tree-inner{margin-left:56px}
 
 /* v2: individual vs together */
 .c-mode{display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border-radius:8px;margin:0 0 14px;font-size:.92rem;line-height:1.45}
-.c-mode-ind{background:#eef3fb;border:1px solid #c9d8f0}
+.c-mode-ind{background:#eef3fb;border:1px solid #c9d8f0;font-size:1.15rem}
+.c-ans{margin:2px 0 0;font-weight:600;color:#2f5fb3}
 .c-mode-tog{background:#fff4e0;border:1px solid #f0d49b}
 .c-mode-badge{flex-shrink:0;font-weight:700;font-size:.78rem;text-transform:uppercase;letter-spacing:.04em;padding:2px 8px;border-radius:999px;background:#2f5fb3;color:#fff}
 .c-mode-tog .c-mode-badge{background:#b86e00}
