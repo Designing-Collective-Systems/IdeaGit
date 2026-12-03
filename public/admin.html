@@ -25,6 +25,12 @@ th,td{padding:7px 12px;text-align:left;border-bottom:1px solid var(--border)}th{
   <label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="set-skip" onchange="saveSettings()"> Show the “Skip this section” button in the self-report</label>
   <span class="msg" id="set-msg"></span>
 </div>
+<div class="bar" style="background:#fff;border:1px solid var(--border);border-radius:8px;padding:10px 14px;align-items:flex-start">
+  <div style="flex:1;min-width:260px"><strong>Raters included in the ratings CSV and the dashboard</strong>
+    <div class="msg" style="margin:2px 0 8px">Untick a rater to leave their ratings out. Applies to “Download ratings (CSV)” and to the Dashboard. This choice is saved in this browser.</div>
+    <div id="raters" style="display:flex;flex-wrap:wrap;gap:6px 18px">Loading raters…</div>
+    <div style="margin-top:8px"><a href="#" onclick="allRaters(true);return false">Select all</a> · <a href="#" onclick="allRaters(false);return false">Select none</a></div></div>
+</div>
 <table id="tbl"><tr><td>Loading…</td></tr></table>
 </div>
 <script src="measures.js"></script>
@@ -67,20 +73,35 @@ async function save(){
   const r=await fetch('/api/admin/selection',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({participant_ids:ids})});
   say(r.ok?`Saved: ${ids.length} participant(s) selected.`:'Could not save.');
 }
+const RKEY='ideaforest_excluded_raters';
+const excluded=()=>{ try{ return new Set(JSON.parse(localStorage.getItem(RKEY)||'[]')); }catch(e){ return new Set(); } };
+async function loadRaters(){
+  const el=document.getElementById('raters');
+  try{
+    const names=await (await fetch('/api/rate/raters')).json();
+    let counts={}; const r=await fetch('/api/admin/data'); if(r.ok){ (await r.json()).ratings.filter(x=>x.measure!=='edit_sig').forEach(x=>{ counts[x.rater]=(counts[x.rater]||0)+1; }); }
+    const ex=excluded();
+    el.innerHTML=names.length?names.map(n=>`<label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" class="rc" value="${n.replace(/"/g,'&quot;')}" ${ex.has(n)?'':'checked'} onchange="saveRaters()"> ${n.replace(/</g,'&lt;')} <span class="msg">(${counts[n]||0} ratings)</span></label>`).join(''):'<span class="msg">No raters yet.</span>';
+    window._allRaters=names;
+  }catch(e){ el.textContent='Could not load raters.'; }
+}
+function saveRaters(){ localStorage.setItem(RKEY,JSON.stringify([...document.querySelectorAll('.rc:not(:checked)')].map(b=>b.value))); }
+function allRaters(on){ document.querySelectorAll('.rc').forEach(b=>b.checked=on); saveRaters(); }
 async function csv(ratings){
   await save();      // the file always matches what is ticked right now
   const r=await fetch('/api/admin/data'); if(!r.ok){ say('Could not load the data.'); return; }
   const data=await r.json(); if(!data.nodes.length){ say('No data for the selected participants.'); return; }
+  const ex=excluded(); if(ratings){ const keep=data.ratings.filter(x=>!ex.has(x.rater)); if(!keep.length&&data.ratings.length){ say('All raters are unticked, so there is nothing to download.'); return; } data.ratings=keep; }
   const text=ratings?Measures.ratingsCsv(data):Measures.dataCsv(data), n=text.split('\n').length-1;
   if(ratings&&!n){ say('No ratings yet for the selected participants.'); return; }
   const blob=new Blob([text],{type:'text/csv;charset=utf-8'}), a=document.createElement('a');
   a.href=URL.createObjectURL(blob); a.download='ideaforest_'+(ratings?'ratings_':'data_')+new Date().toISOString().slice(0,10)+'.csv'; a.click();
-  say(`Downloaded ${n} rows for ${data.selected.length} participant(s).`);
+  say(`Downloaded ${n} rows for ${data.selected.length} participant(s)`+(ratings?` and ${(window._allRaters||[]).length-ex.size} rater(s).`:'.'));
 }
 async function dist(){
   const b=document.getElementById('dist'); b.disabled=true; say('Computing (the first run downloads the embedding model, this can take a few minutes)…');
   try{ const r=await fetch('/api/admin/compute-distances',{method:'POST'}); const j=await r.json(); say(r.ok?`Done: ${j.computed} distances computed for the saved selection.`:('Failed: '+(j.error||r.status))); }
   catch(e){ say('Failed: '+e.message); } b.disabled=false;
 }
-load(); loadSettings();
+load(); loadSettings(); loadRaters();
 </script></body></html>

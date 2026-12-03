@@ -30,7 +30,6 @@ const ROWS=[
  ['bdScore','Branch divergence (rated): mean score (no = 0, maybe = 0.5, yes = 1)',f2],['bdCalc','Branch divergence (calculated): mean pairwise cosine distance',f2],['btN','Backtracking events',n0],['btMean','Backtracking distance (mean steps back)',f2],
  ['finBranch','Finalized branches (proportion of branches containing a finalized node)',pc],
  ['Refinement'],['depth','Depth (edits from root to finalized idea)',f2],
- ['esYes','Edit significance (rated): % Yes',pc],['esMaybe','Edit significance (rated): % Maybe',pc],['esNo','Edit significance (rated): % No',pc],['esCalc','Edit significance (calculated): cosine distance',f2],
  ['fsYes','Final significance (rated): % Yes',pc],['fsMaybe','Final significance (rated): % Maybe',pc],['fsNo','Final significance (rated): % No',pc],['fsCalc','Final significance (calculated): cosine distance',f2],
  ['aiProp','Proportion of AI nodes (AI-created or AI-edited, in the finalized branch)',pc],
  ['Perceptions (T1 = first self-report, T2 = after the think-aloud)'],
@@ -45,6 +44,7 @@ let P={},DATA=null;     // P[pid] = {cat, m, ideas}
 async function load(){
   const r=await fetch('/api/admin/data'); if(!r.ok){ document.getElementById('out').textContent='Could not load data: '+((await r.json().catch(()=>({}))).error||r.status); return; }
   DATA=await r.json();
+  { let ex=[]; try{ ex=JSON.parse(localStorage.getItem('ideaforest_excluded_raters')||'[]'); }catch(e){} if(ex.length) DATA.ratings=DATA.ratings.filter(x=>!ex.includes(x.rater)); }   // raters unticked on the Admin page
   const R={}, D={};
   DATA.ratings.forEach(x=>{ ((R[x.measure]=R[x.measure]||{})[x.item_key]=(R[x.measure][x.item_key]||[])).push(x.value); });
   DATA.distances.forEach(x=>{ D[x.kind+'|'+x.item_key]=x.distance; });
@@ -67,17 +67,17 @@ function table(cols,fmtCell){ // cols: [{head, ms:[m...]}]
   return h+'</table>';
 }
 function ratingProgress(){
-  const per={}; let tot={quality:0,branch_div:0,edit_sig:0,final_sig:0};
-  const by=DATA.nodes.reduce((o,x)=>((o[x.participant_id]=o[x.participant_id]||[]).push(x),o),{}), keys={quality:new Set(),branch_div:new Set(),edit_sig:new Set(),final_sig:new Set()};
+  const per={}; let tot={quality:0,branch_div:0,final_sig:0};
+  const by=DATA.nodes.reduce((o,x)=>((o[x.participant_id]=o[x.participant_id]||[]).push(x),o),{}), keys={quality:new Set(),branch_div:new Set(),final_sig:new Set()};
   DATA.selected.forEach(pid=>{ if(!by[pid]) return; const it=Measures.items(pid,Measures.prep(by[pid]));
-    it.quality.forEach(i=>keys.quality.add(i.key)); it.branch.forEach(i=>keys.branch_div.add(i.key)); it.edit.forEach(i=>keys.edit_sig.add(i.key)); it.final.forEach(i=>keys.final_sig.add(i.key)); });
+    it.quality.forEach(i=>keys.quality.add(i.key)); it.branch.forEach(i=>keys.branch_div.add(i.key)); it.final.forEach(i=>keys.final_sig.add(i.key)); });
   Object.keys(tot).forEach(k=>tot[k]=keys[k].size);
-  DATA.ratings.forEach(x=>{ const m=x.measure==='originality'||x.measure==='effectiveness'?'quality':x.measure; if(!keys[m].has(x.item_key)) return;
-    const p=per[x.rater]=per[x.rater]||{quality:{},branch_div:0,edit_sig:0,final_sig:0}; if(m==='quality'){ (p.quality[x.item_key]=p.quality[x.item_key]||new Set()).add(x.measure); } else p[m]++; });
+  DATA.ratings.forEach(x=>{ const m=x.measure==='originality'||x.measure==='effectiveness'?'quality':x.measure; if(!keys[m]||!keys[m].has(x.item_key)) return;
+    const p=per[x.rater]=per[x.rater]||{quality:{},branch_div:0,final_sig:0}; if(m==='quality'){ (p.quality[x.item_key]=p.quality[x.item_key]||new Set()).add(x.measure); } else p[m]++; });
   const names=Object.keys(per).sort(); if(!names.length) return '<div class="card"><h2>Rating progress</h2><span class="dim">No ratings yet.</span></div>';
   const q=p=>Object.values(p.quality).filter(s=>s.size===2).length;
-  return `<div class="card"><h2>Rating progress</h2><table><tr><th>Rater</th><th>Quality</th><th>Branch divergence</th><th>Edit significance</th><th>Final significance</th></tr>`
-    +names.map(n=>`<tr><td>${esc(n)}</td><td>${q(per[n])} / ${tot.quality}</td><td>${per[n].branch_div} / ${tot.branch_div}</td><td>${per[n].edit_sig} / ${tot.edit_sig}</td><td>${per[n].final_sig} / ${tot.final_sig}</td></tr>`).join('')+'</table></div>';
+  return `<div class="card"><h2>Rating progress</h2><table><tr><th>Rater</th><th>Quality</th><th>Branch divergence</th><th>Final significance</th></tr>`
+    +names.map(n=>`<tr><td>${esc(n)}</td><td>${q(per[n])} / ${tot.quality}</td><td>${per[n].branch_div} / ${tot.branch_div}</td><td>${per[n].final_sig} / ${tot.final_sig}</td></tr>`).join('')+'</table></div>';
 }
 function render(){
   const v=document.getElementById('view').value, out=document.getElementById('out'), pids=Object.keys(P);

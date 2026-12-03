@@ -29,14 +29,13 @@
 
   // What raters must judge (only trees that contain a finalized idea). key = participant|node
   function items(pid, T) {
-    const k = id => pid + '|' + id, out = { quality: [], branch: [], edit: [], final: [] };
+    const k = id => pid + '|' + id, out = { quality: [], branch: [], final: [] };
     T.nodes.filter(n => n.fin).forEach(n => {
       out.quality.push({ key: k(n.id), text: n.body });
       const p = T.path(n); if (p.length > 1) out.final.push({ key: k(n.id), root: p[0].body, final: n.body });
     });
     T.nodes.forEach(n => {
       if (!T.finGroups.has(n.groupId)) return;
-      if (n.parentId) out.edit.push({ key: k(n.id), prev: T.by[n.parentId].body, cur: n.body });
       const c = T.kids[n.id];   // every pair of children of the same parent is rated / measured
       if (c && c.length >= 2) for (let i = 0; i < c.length; i++) for (let j = i + 1; j < c.length; j++)
         out.branch.push({ key: pid + '|' + c[i].id + '|' + c[j].id, a: c[i].body, b: c[j].body });
@@ -80,8 +79,6 @@
     m.finBranch = sub.length ? sub.filter(Boolean).length / sub.length : null;
     // refinement
     m.depth = mean(fin.map(n => T.path(n).length - 1));
-    const ed = T.nodes.filter(n => n.parentId && T.finGroups.has(n.groupId)).map(n => k(n.id));
-    const ev = rv('edit_sig', ed); m.esYes = share(ev, 'yes'); m.esMaybe = share(ev, 'maybe'); m.esNo = share(ev, 'no'); m.esCalc = dv('edit', ed);
     const fk = fin.filter(n => T.path(n).length > 1).map(n => k(n.id));
     const fv = rv('final_sig', fk); m.fsYes = share(fv, 'yes'); m.fsMaybe = share(fv, 'maybe'); m.fsNo = share(fv, 'no'); m.fsCalc = dv('final', fk);
     m.aiProp = mean(fin.map(n => { const p = T.path(n); return p.filter(x => AI(x.tag)).length / p.length; }));
@@ -153,10 +150,10 @@
     const sel = new Set(data.selected), cond = {};
     data.nodes.forEach(r => { cond[r.participant_id] = r.study_condition; });
     const D = {}; data.distances.forEach(x => { D[x.kind + '|' + x.item_key] = x.distance; });
-    const kind = { edit_sig: 'edit', final_sig: 'final', branch_div: 'branch' };
+    const kind = { final_sig: 'final', branch_div: 'branch' };
     const score = (m, v) => (m === 'originality' || m === 'effectiveness') ? Number(v) : v === 'yes' ? 1 : v === 'maybe' ? 0.5 : 0;
     const out = [['rater', 'measure', 'participant_id', 'condition', 'condition_group', 'node_id', 'node_id_b', 'rating', 'score', 'calculated_cosine_distance'].join(',')];
-    data.ratings.slice().sort((a, b) => a.rater.localeCompare(b.rater) || a.measure.localeCompare(b.measure) || a.item_key.localeCompare(b.item_key)).forEach(r => {
+    data.ratings.filter(r => r.measure !== 'edit_sig').sort((a, b) => a.rater.localeCompare(b.rater) || a.measure.localeCompare(b.measure) || a.item_key.localeCompare(b.item_key)).forEach(r => {
       const parts = r.item_key.split('|'), pid = parts[0]; if (!sel.has(pid)) return;
       const cat = { 'ai-only': 'AI-only', 'idea-tree': 'IdeaTree', other: 'Other' }[condCat(cond[pid])];
       const d = kind[r.measure] ? D[kind[r.measure] + '|' + r.item_key] : '';

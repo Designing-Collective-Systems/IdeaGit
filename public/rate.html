@@ -28,7 +28,7 @@ const CHALLENGE=`Setup: You are a designer at a technology company. Your task is
 Constraints: Any feature proposed by you should not block the user from using an app and should not delete any app or turn off the phone.`;
 const ORIG=['Common, mundane, boring','Interesting','Unusual, interesting; shows some imagination','Not expressed before (rare, unusual) and ingenious, imaginative or surprising; may be humorous'];
 const EFF=['Solves an unrelated problem (it would not work, even if you could do it)','Unreasonable or unlikely to solve the problem (it probably will not work)','Reasonable and will contribute to the solution of the problem (it helps, but it is only a partial solution)','Reasonable and will solve the stated problem without regard for workability (if you could do it, it would solve the main problem)'];
-const STAGE={quality:'Quality of ideas',branch_div:'Branch divergence',edit_sig:'Edit significance',final_sig:'Final significance'};
+const STAGE={quality:'Quality of ideas',branch_div:'Branch divergence',final_sig:'Final significance'};
 let RATER='',ITEMS=[],RT={},I=0,MODE='todo',HIST=[];   // MODE: 'todo' = items still to rate, 'rated' = looking at one already-rated item, 'list' = list of rated items
 const app=document.getElementById('app');
 async function login(){
@@ -58,7 +58,7 @@ async function loadItems(){
 const firstTodo=skip=>ITEMS.findIndex((it,k)=>k!==skip&&!complete(it));
 const todoLeft=()=>ITEMS.filter(it=>!complete(it)).length;
 const ratedIdx=()=>ITEMS.map((it,k)=>complete(it)?k:-1).filter(k=>k>=0);
-function itemText(it){ return it.text||it.cur||it.final||it.b||it.a||''; }
+function itemText(it){ return it.text||it.final||it.b||it.a||''; }
 function ratingText(it){
   if(it.measure==='quality') return 'Originality '+done(it,'originality')+' · Effectiveness '+done(it,'effectiveness');
   const v=done(it,it.measure); return v?v[0].toUpperCase()+v.slice(1):'';
@@ -107,8 +107,6 @@ function show(){
     +scale('effectiveness',it,EFF,'Effectiveness: the degree to which the idea will solve the problem');
   else if(it.measure==='branch_div') body=`<div class="cols"><div><div class="lbl">Version A</div><div class="txt">${esc(it.a)}</div></div><div><div class="lbl">Version B</div><div class="txt">${esc(it.b)}</div></div></div>`
     +yn('branch_div',it,'Are these two versions substantially different from each other?');
-  else if(it.measure==='edit_sig') body=`<div class="cols"><div><div class="lbl">Previous version</div><div class="txt">${esc(it.prev)}</div></div><div><div class="lbl">New version (after the edit)</div><div class="txt">${esc(it.cur)}</div></div></div>`
-    +yn('edit_sig',it,'Did this edit substantially change the idea compared with its previous version?');
   else body=`<div class="cols"><div><div class="lbl">Original idea</div><div class="txt">${esc(it.root)}</div></div><div><div class="lbl">Finalized idea</div><div class="txt">${esc(it.final)}</div></div></div>`
     +yn('final_sig',it,'Is the finalized idea substantially different from the original idea it was developed from?');
   const rated=MODE==='rated', pos=ratedIdx().indexOf(I);

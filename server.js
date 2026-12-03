@@ -204,7 +204,6 @@ app.post('/api/admin/compute-distances', adminAuth, needDb, wrap(async (req, res
   const selected = await getSelection(), by = groupBy(await getNodesFor(selected), 'participant_id'), jobs = [];
   for (const pid of Object.keys(by)) {
     const it = Measures.items(pid, Measures.prep(by[pid]));
-    it.edit.forEach(i => jobs.push({ kind: 'edit', key: i.key, texts: [i.prev, i.cur] }));
     it.final.forEach(i => jobs.push({ kind: 'final', key: i.key, texts: [i.root, i.final] }));
     it.branch.forEach(i => jobs.push({ kind: 'branch', key: i.key, texts: [i.a, i.b] }));
   }
@@ -233,13 +232,13 @@ async function buildAllItems() {
   for (const pid of Object.keys(by)) {
     const it = Measures.items(pid, Measures.prep(by[pid]));
     it.quality.forEach(i => all.push({ measure: 'quality', ...i })); it.branch.forEach(i => all.push({ measure: 'branch_div', ...i }));
-    it.edit.forEach(i => all.push({ measure: 'edit_sig', ...i })); it.final.forEach(i => all.push({ measure: 'final_sig', ...i }));
+    it.final.forEach(i => all.push({ measure: 'final_sig', ...i }));
   }
   return all;
 }
 app.get('/api/rate/items', needDb, wrap(async (req, res) => {
   const rater = String(req.query.rater || '').trim(); if (!rater) return res.status(400).json({ error: 'rater is required.' });
-  const all = await buildAllItems(), stage = ['quality', 'branch_div', 'edit_sig', 'final_sig'];
+  const all = await buildAllItems(), stage = ['quality', 'branch_div', 'final_sig'];
   all.sort((a, b) => stage.indexOf(a.measure) - stage.indexOf(b.measure) || hash(rater + a.key) - hash(rater + b.key));
   const mine = await getRatings(rater), ratings = {};
   const idOf = {}; all.forEach(i => { idOf[i.key] = opaque(i.key); });
@@ -249,7 +248,7 @@ app.get('/api/rate/items', needDb, wrap(async (req, res) => {
 }));
 app.post('/api/rate/save', needDb, wrap(async (req, res) => {
   const { rater, measure, id, value } = req.body || {};
-  const ok = { originality: ['1', '2', '3', '4'], effectiveness: ['1', '2', '3', '4'], branch_div: ['yes', 'maybe', 'no'], edit_sig: ['yes', 'maybe', 'no'], final_sig: ['yes', 'maybe', 'no'] };
+  const ok = { originality: ['1', '2', '3', '4'], effectiveness: ['1', '2', '3', '4'], branch_div: ['yes', 'maybe', 'no'], final_sig: ['yes', 'maybe', 'no'] };
   if (typeof rater !== 'string' || !rater.trim() || typeof id !== 'string' || !ok[measure] || !ok[measure].includes(String(value))) return res.status(400).json({ error: 'Invalid rating.' });
   const item = (await buildAllItems()).find(i => opaque(i.key) === id);
   if (!item) return res.status(404).json({ error: 'Unknown item.' });
