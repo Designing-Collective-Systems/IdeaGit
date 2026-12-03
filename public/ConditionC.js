@@ -758,31 +758,21 @@ function chgItems(){
 }
 function renderJoint(st){
   showOverlay();
-  const step=T.sr.step, m=mineM(), o=otherM()||{}, N=CSR.ideas.length;
+  const srv=T.sr.step, m=mineM(), o=otherM()||{}, N=CSR.ideas.length;
+  // Back is local: it only changes what THIS person sees. The shared step (srv) moves on only when both press Next / Finish.
+  if(CSR.view&&(CSR.view.stage!==st||CSR.view.step>=srv)) CSR.view=null;
+  const step=CSR.view?CSR.view.step:srv, past=step<srv;
   const total=1+(st==='reflect'?N:T.sr.chg_count), last=step===total-1;
-  const iAcked=(m.ack_stage===st&&m.ack_step===step)||(CSR.acked&&CSR.acked.stage===st&&CSR.acked.step===step);
-  const oAcked=o.ack_stage===st&&o.ack_step===step;
+  const iAcked=!past&&((m.ack_stage===st&&m.ack_step===step)||(CSR.acked&&CSR.acked.stage===st&&CSR.acked.step===step));
+  const oAcked=!past&&o.ack_stage===st&&o.ack_step===step;
   const status=iAcked?`<span class="c-wait-note">Waiting for ${esc(o.pid||'your teammate')} to press Next…</span>`:(oAcked?`<span class="c-wait-note">${esc(o.pid)} is ready. Press Next when you are.</span>`:'');
   const nextBtn=`<button class="btn btn-primary" id="c-sr-next" ${iAcked?'disabled':''}>${last?'Finish':'Next →'}</button>`;
-  if(step===0){ renderIntro(st,{back:false,foot:status+nextBtn}); wireJoint(st,step); return; }
+  if(step===0){ renderIntro(st,{back:false,foot:status+nextBtn}); wireJoint(st,step,past,srv); return; }
   let item=null, n;
   if(st==='reflect') n=CSR.ideas[step-1];
   else{ item=chgItems()[step-1]; n=item?CSR.ideas[item.i]:null; }
   if(!n){ srRight().innerHTML='<div class="sr-intro"><div class="sr-intro-card"><h2 class="sr-intro-title">Loading…</h2></div></div>'; csrHideLeft(); return; }
   CSR.hl=n.id;
-  if(st==='reflect'&&!(CSR.readSeen=CSR.readSeen||{})[step]){   // first, read the teammate's answers for this idea (only on your own screen); Next then shows the reflection page
-    const ta=ansOf(1,n.id,o.pid);
-    setTabs(n);
-    srRight().innerHTML=`<div class="sr-right-header"><div class="sr-step-indicator">Reflection · Idea ${step} of ${N}</div></div>
-      <div class="sr-page" style="display:flex">
-        <p class="sr-q-label">Here are the answers submitted by your team member. Please read their responses before clicking next.</p>
-        ${QS.map((q,x)=>`<div class="sr-q-block"><p class="sr-q-label">${x+1}. ${q.text}</p><p class="c-ans">${esc(fmt(q,ta[q.k]))}</p></div>`).join('')}
-        <div class="sr-foot"><button class="btn btn-primary" id="c-sr-read-next">Next →</button></div>
-      </div>`;
-    showLeftTree(n);
-    $('c-sr-read-next').onclick=()=>{ CSR.readSeen[step]=true; renderSR(true); };
-    return;
-  }
   let head,body;
   if(st==='reflect'){
     head=`Reflection · Idea ${step} of ${N}`;
@@ -800,12 +790,14 @@ function renderJoint(st){
           <p class="c-small">Talk out loud with your teammate. When you both complete the task, press ${last?'finish':'next'}.</p>`;
   }
   setTabs(n);
-  srRight().innerHTML=`<div class="sr-right-header"><div class="sr-step-indicator">${head}</div></div><div class="sr-page" style="display:flex">${body}<div class="sr-foot">${status}${nextBtn}</div></div>`;
-  showLeftTree(n); wireJoint(st,step);
+  srRight().innerHTML=`<div class="sr-right-header"><div class="sr-step-indicator">${head}</div></div><div class="sr-page" style="display:flex">${body}<div class="sr-foot">${status}${backBtn(step>0)}${nextBtn}</div></div>`;
+  showLeftTree(n); wireJoint(st,step,past,srv);
 }
-function wireJoint(st,step){
+function wireJoint(st,step,past,srv){
+  const bk=$('c-sr-back'); if(bk) bk.onclick=()=>{ CSR.view={stage:st,step:step-1}; renderSR(true); };
   const nx=$('c-sr-next'); if(!nx) return;
   nx.onclick=async()=>{
+    if(past){ CSR.view=step+1<srv?{stage:st,step:step+1}:null; renderSR(true); return; }   // catching up to the shared step: nothing to send
     if(CSR.busy) return; CSR.busy=true; nx.disabled=true; CSR.acked={stage:st,step};
     const r=await api('/api/c/sr/joint-next',{code:T.code,pid:me(),stage:st,step}); CSR.busy=false;
     if(!r.ok){ CSR.acked=null; toast(r.data.error||'Could not continue. Please try again.','var(--red)'); nx.disabled=false; return; }
@@ -830,7 +822,7 @@ function wireSR(){
     QS.forEach(q=>document.querySelectorAll(`input[name="c-${q.k}"]`).forEach(r=>r.onchange=()=>{ a[q.k]=+r.value; upd(); }));
     upd();
   }
-  if(bk) bk.onclick=()=>{ if(CSR.p>0){ CSR.p--; renderLocal(); } };
+  if(bk) bk.onclick=()=>{ if(CSR.p>0){ CSR.p--; while(CSR.p>0&&CSR.seq[CSR.p].t==='waitinfl') CSR.p--; renderLocal(); } };
   if(nx) nx.onclick=async()=>{
     if(CSR.busy) return;
     const st=T.sr.stage;
