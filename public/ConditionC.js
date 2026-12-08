@@ -30,7 +30,7 @@ const PALETTE = ['#2563eb','#db2777','#059669','#d97706','#7c3aed','#0891b2','#d
 
 // ── Team state ────────────────────────────────────────────────
 const T = { code:null, phase:'lobby', createdBy:null, members:[], done:{active:false}, infl:[], inflSig:'[]', msig:'',
-            since:0, inIdeation:false, sr:{stage:'r1',step:0,chg_count:0}, answers:[], busy:false, timer:null, firstPoll:true, declineSeen:0, doneSig:'' };
+            since:0, inIdeation:false, sr:{stage:'r1',step:0,chg_count:0,turn:0}, answers:[], introState:'', reminded:false, busy:false, timer:null, firstPoll:true, declineSeen:0, doneSig:'' };
 const _gone = new Set();   // ids this page discarded (a late poll must not bring them back)
 
 function canon(v){
@@ -45,10 +45,14 @@ async function api(path,body){
     return {ok:r.ok,status:r.status,data:data||{}};
   }catch(e){ return {ok:false,status:0,data:{error:'Network error. Please check your connection.'}}; }
 }
-const bare = p => String(p);            // participant ids are assigned by the server: T<team>.1 / T<team>.2
-const pidLabel = p => String(p);
-const pidsLabel = list => list.length<=1 ? list.join('') : list.slice(0,-1).join(', ')+' and '+list[list.length-1];
+// Participant ids (T<team>.1 / T<team>.2) are only kept in the data. On screen everyone sees "you" and "partner".
 const me = () => S.participantId;
+const cap1 = s => s.charAt(0).toUpperCase()+s.slice(1);
+const nm = (p,cap) => { const s=p===me()?'you':'partner'; return cap?cap1(s):s; };
+const nms = (list,cap) => { const s=[...new Set(list)].sort((a,b)=>((b===me())-(a===me()))||String(a).localeCompare(String(b))).map(p=>nm(p)).join(' and '); return cap?cap1(s):s; };
+const bare = p => nm(p,true);
+const pidLabel = p => nm(p,true);
+const pidsLabel = list => nms(list);
 function memberColor(pid){ const i=T.members.findIndex(m=>m.pid===pid); return PALETTE[(i<0?0:i)%PALETTE.length]; }
 
 // ============================================================
@@ -84,7 +88,7 @@ function showFull(teamId,members){
   $('c-team-card').innerHTML='<h1 class="landing-title">IdeaForest<img class="brand-icon brand-icon-lg" src="icon.svg" alt=""></h1>'+
     `<p class="c-lead">Team ${esc(normTeam(teamId))} already has two members.</p>
      <p class="c-small">If you were working in this team and your page was closed or refreshed, choose who you are to continue. Otherwise, please check your Team ID.</p>
-     <div class="c-choice">${members.map(m=>`<button class="btn btn-primary c-rejoin" data-pid="${esc(m)}">I am ${esc(m)}</button>`).join('')}<button class="btn btn-outline" id="c-full-back">Back</button></div>`;
+     <div class="c-choice">${members.map((m,i)=>`<button class="btn btn-primary c-rejoin" data-pid="${esc(m)}">I joined ${i?'second':'first'}</button>`).join('')}<button class="btn btn-outline" id="c-full-back">Back</button></div>`;
   document.querySelectorAll('.c-rejoin').forEach(b=>b.onclick=()=>joinTeam(teamId,b.dataset.pid));
   $('c-full-back').onclick=()=>{ $('page-team').style.display='none'; $('page-landing').style.display=''; };
 }
@@ -108,7 +112,12 @@ function handlePoll(d){
   T.members=d.members; T.createdBy=d.created_by; T.phase=d.phase; T.done=d.done||{active:false}; T.sr=d.sr||T.sr;
   const msig=canon(d.members.map(m=>[m.pid,m.cur,m.online,m.ready,m.done_ok,m.infl_done,m.r1_done,m.r2_done,m.ack_stage,m.ack_step]));
   const msigChanged=msig!==T.msig; T.msig=msig;
-  if(!T.inIdeation){ enterIdeation(); setTimeout(pollOnce,0); return; }   // load every node first (since = 0)
+  if(!T.inIdeation){
+    // Both partners must have joined and pressed Done on the "introduce yourself" page before the tool opens
+    const both=T.members.length>=2&&T.members.every(m=>m.intro_done);
+    if(d.phase==='instructions'&&!both){ renderIntroGate(); return; }
+    enterIdeation(); setTimeout(pollOnce,0); return;   // load every node first (since = 0)
+  }
   let render=ingestNodes(d.nodes); T.since=d.now_ms;
   const isig=canon(d.infl||[]); if(d.infl&&isig!==T.inflSig){ T.infl=d.infl; T.inflSig=isig; render=true; }
   if(d.answers) T.answers=d.answers;
@@ -117,12 +126,36 @@ function handlePoll(d){
   if(msigChanged) renderTeamBar();
   if(d.phase==='instructions'){ renderGate(); return; }
   hideGate();
-  if(d.phase==='working'){ renderDone(); showDeclineToast(); }
+  if(d.phase==='working'){ renderDone(); showDeclineToast(); checkReminder(d); }
   else{
     hideDone();
     if(d.phase==='finished'&&!CSR.on){ if(!CSR.over) renderFinal(); return; }   // done: back to the normal, interactive tree
     if(!CSR.on) startSelfReport(); else renderSR(false);
   }
+}
+// The page before the tool: wait for the partner, introduce yourselves, press Done
+function renderIntroGate(){
+  const n=T.members.length, m=mineM(), state=n<2?'wait':(m.intro_done?'done':'intro');
+  if(T.introState===state) return; T.introState=state;
+  $('page-landing').style.display='none'; $('page-team').style.display='flex';
+  const head='<h1 class="landing-title">IdeaForest<img class="brand-icon brand-icon-lg" src="icon.svg" alt=""></h1>';
+  $('c-team-card').innerHTML=head+(state==='wait'?'<p class="c-lead">Waiting for your partner to enter the Team ID…</p>'
+    :state==='intro'?'<p class="c-lead">Introduce yourself to your partner! Take a minute to get to know each other.</p><button class="btn btn-primary c-start" id="c-intro-done">Done</button>'
+    :'<p class="c-lead">Waiting for your partner to press Done…</p>');
+  const b=$('c-intro-done'); if(b) b.onclick=async()=>{ b.disabled=true; await api('/api/c/team/intro-done',{code:T.code,pid:me()}); pollOnce(); };
+}
+// Three minutes after both partners started ideating: a reminder (the timer itself is never shown). Once per team and browser.
+function checkReminder(d){
+  if(T.reminded||!d.started_ms||d.now_ms-d.started_ms<180000) return;
+  T.reminded=true; let seen=false;
+  try{ seen=sessionStorage.getItem('ideaforestC_rem_'+T.code)==='1'; sessionStorage.setItem('ideaforestC_rem_'+T.code,'1'); }catch(e){}
+  if(!seen) showBanner('Reminder: You can talk to each other when generating and editing ideas!');
+}
+// Banners stay until they are clicked once
+function showBanner(text){
+  let box=$('c-banners'); if(!box){ box=document.createElement('div'); box.id='c-banners'; document.body.appendChild(box); }
+  const b=document.createElement('div'); b.className='c-banner'; b.innerHTML=`<span>${esc(text)}</span><span class="c-banner-x" aria-hidden="true">×</span>`;
+  b.onclick=()=>b.remove(); box.appendChild(b);
 }
 function enterIdeation(){
   T.inIdeation=true; T.since=0; T.firstPoll=true;
@@ -160,19 +193,25 @@ function nodeFromRow(r){
   return n;
 }
 function ingestNodes(rows){
-  let changed=false;
+  let changed=false, pFin=false, pDis=false;
   (rows||[]).forEach(r=>{
     const idx=S.nodes.findIndex(n=>n.id===r.node_id);
-    if(r.deleted){ if(idx>=0){ S.nodes.splice(idx,1); changed=true; if(S.currentNodeId===r.node_id) reselectAfterRemoval(r); } return; }
+    if(r.deleted){ if(idx>=0){ S.nodes.splice(idx,1); changed=true; if(r.deleted_by&&r.deleted_by!==me()) pDis=true; if(S.currentNodeId===r.node_id) reselectAfterRemoval(r); } return; }
     if(_gone.has(r.node_id)) return;
     const inc=nodeFromRow(r);
     if(idx<0){ S.nodes.push(inc); _synced[inc.id]=dirtyKey(nodeToRow(inc)); changed=true; return; }
     const ex=S.nodes[idx], exRow=nodeToRow(ex);
     if(_synced[ex.id]!==dirtyKey(exRow)) return;                 // this page has changes not saved yet: they win
     if(canon(exRow)===canon(nodeToRow(inc))) return;
+    if(!ex.isFinalized&&inc.isFinalized){   // finalized by the partner?
+      const ev=(inc.extras||[]).filter(x=>x&&(x.type==='finalized'||x.type==='unfinalized')).sort((a,b)=>(a.ts||0)-(b.ts||0)).pop();
+      if(ev&&ev.type==='finalized'&&ev.by&&ev.by!==me()) pFin=true;
+    }
     Object.assign(ex,inc); _synced[ex.id]=dirtyKey(nodeToRow(ex)); changed=true;   // same object: open popups keep pointing at it
   });
   if(changed&&S.currentNodeId&&!S.nodes.find(n=>n.id===S.currentNodeId)){ S.currentNodeId=null; S.currentGroupId=null; }
+  if(pFin) showBanner('Your partner finalized an idea');
+  if(pDis) showBanner('Your partner discarded an idea');
   return changed;
 }
 function reselectAfterRemoval(row){
@@ -223,25 +262,31 @@ window.nodeTagParts = function(node){
 };
 
 // ── "Who contributed to this idea / edit / prompt?" ───────────
+// Nothing is selected to begin with; an optional text box lets the participant add details.
 const CONTRIB_TITLE={idea:'Who contributed to this idea?',edit:'Who contributed to this edit?',prompt:'Who contributed to this prompt?',tag:'Who contributed to this idea version?'};
-function askContributors(kind,preselect){
+function askContributors(kind){
   return new Promise(resolve=>{
-    const list=T.members.length?T.members.map(m=>m.pid):[me()];
-    const sel=new Set(preselect&&preselect.length?preselect:[me()]);
+    const list=(T.members.length?T.members.map(m=>m.pid):[me()]).sort((a,b)=>(b===me())-(a===me()));
     $('c-contrib-title').textContent=CONTRIB_TITLE[kind]||CONTRIB_TITLE.idea;
-    $('c-contrib-list').innerHTML=list.map((p,i)=>`<label class="c-contrib-opt"><input type="checkbox" value="${esc(p)}" ${sel.has(p)?'checked':''}><span class="c-dot" style="background:${memberColor(p)}"></span>${esc(pidLabel(p))}${p===me()?' (you)':''}</label>`).join('');
+    $('c-contrib-list').innerHTML=list.map(p=>`<label class="c-contrib-opt"><input type="checkbox" value="${esc(p)}"><span class="c-dot" style="background:${memberColor(p)}"></span>${esc(nm(p,true))}</label>`).join('');
+    $('c-contrib-details').value='';
     $('c-contrib-err').style.display='none';
     const done=v=>{ $('c-contrib-modal').style.display='none'; resolve(v); };
     $('c-contrib-ok').onclick=()=>{
       const v=[...$('c-contrib-list').querySelectorAll('input:checked')].map(x=>x.value);
       if(!v.length){ $('c-contrib-err').style.display='block'; return; }
-      done(v);
+      done({who:v,details:$('c-contrib-details').value.trim(),kind});
     };
     $('c-contrib-cancel').onclick=()=>done(null);
     $('c-contrib-modal').style.display='flex';
   });
 }
-function stamp(node,contributors){ node.createdBy=me(); node.contributors=contributors||[]; return node; }
+// c = the answer of the popup ({who,details,kind}) or nothing (default prompt: not linked to a person)
+function stamp(node,c){
+  node.createdBy=me(); node.contributors=(c&&c.who)||[];
+  if(c&&c.details) node.extras.push({type:'contributor_details',kind:c.kind,by:me(),text:c.details,ts:Date.now()});
+  return node;
+}
 
 // ============================================================
 //  5. The single-user plumbing of Condition A (no chat panel), with team additions
@@ -287,7 +332,7 @@ window.confirmGenerateConfirm = async function(){
       setGeneratePromptError(reason?`Please enter a valid prompt: ${reason}`:'Please enter a valid prompt for this design challenge.');
       reset(); return;
     }
-    let who=[];
+    let who=null;
     if(custom){ who=await askContributors('prompt'); if(!who){ reset(); return; } }   // only an edited prompt is linked to people
     btn.textContent='Generating…';
     const text=await callClaude([{role:'user',content:edited+hiddenSuffix}],system);
@@ -322,8 +367,8 @@ window.submitSelfEdit = async function(){
 window.submitAIEdit = async function(){
   const msg=$('chat-composer-text').value.trim(); const parent=curNode(); if(!parent) return;
   if(!msg){ setComposerError('Please enter a prompt.'); return; }
-  let who=[];
-  if(msg!==DEFAULT_EDIT_PROMPT){ who=await askContributors('prompt'); if(!who) return; }   // default prompt: not linked to a PID
+  let who=null;
+  if(msg!==DEFAULT_EDIT_PROMPT){ who=await askContributors('prompt'); if(!who) return; }   // default prompt: not linked to a person
   closeNodeModal(); toast('Editing with AI…');
   try{
     const {system,user}=PROMPTS.modifyIdeaChat(parent.body,S.challenge,msg,buildRecentContext(parent));
@@ -334,6 +379,24 @@ window.submitAIEdit = async function(){
   }catch(e){ toast('Could not edit the idea: '+e.message,'var(--red)'); }
 };
 
+// A copy icon next to the prompt summary of a node made with a custom prompt
+const _sideBase=window.addSideNote;
+window.addSideNote=function(parentEl,node,left,top,w){
+  _sideBase(parentEl,node,left,top,w);
+  if(CSR.on||!isCustomPrompt(node)||!node.userPrompt||!(node.meta&&node.meta.promptSummary)) return;
+  const note=parentEl.lastElementChild; if(!note||!note.classList.contains('node-note')) return;
+  const line=[...note.children].find(d=>d.firstElementChild&&/^Prompt:/.test(d.firstElementChild.textContent)); if(!line) return;
+  const b=document.createElement('button'); b.type='button'; b.className='c-copy'; b.title='Copy the prompt'; b.setAttribute('aria-label','Copy the prompt');
+  b.innerHTML='<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>';
+  b.onclick=e=>{ e.stopPropagation(); copyText(node.userPrompt); };
+  line.appendChild(b);
+};
+function copyText(t){
+  const ok=()=>toast('Prompt copied');
+  const fb=()=>{ const ta=document.createElement('textarea'); ta.value=t; ta.style.cssText='position:fixed;opacity:0'; document.body.appendChild(ta); ta.select(); try{ document.execCommand('copy'); ok(); }catch(e){} ta.remove(); };
+  if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(ok,fb); else fb();
+}
+
 // Finalize / unfinalize: shared by the team; who did it is logged on the node
 (function(){
   const base=window.doFinalizeIdea;
@@ -342,6 +405,26 @@ window.submitAIEdit = async function(){
     node.extras.push({type:node.isFinalized?'finalized':'unfinalized',by:me(),ts:Date.now()}); queueSync();
   };
 })();
+
+// Finalizing asks first whether the idea was discussed with the partner; only "Yes" finalizes
+function askDiscussed(node,next){
+  askConfirm({title:'Finalize this idea?',message:'Have you discussed the idea with your partner?',
+    buttons:[{label:'No',cls:'btn-outline',onClick:()=>{}},
+             {label:'Yes',cls:'btn-finalize',onClick:()=>{ window.doFinalizeIdea(node); if(next) next(); }}]});
+}
+const _finBase=window.finalizeCurrentIdea;
+window.finalizeCurrentIdea=function(n){
+  const node=(n&&n.id&&n.body!==undefined)?n:curNode(); if(!node) return;
+  if(node.isFinalized) return _finBase(n);   // unfinalizing keeps the shared confirmation
+  askDiscussed(node);
+};
+window.offerFinalizeThen=function(next){
+  const node=curNode();
+  if(!node||node.isFinalized){ next(); return; }
+  askConfirm({title:'Finalize this idea?',message:'Do you want to finalize the current idea before you continue?',
+    buttons:[{label:'No, continue',cls:'btn-outline',onClick:next},
+             {label:'Yes, finalize it',cls:'btn-finalize',onClick:()=>askDiscussed(node,next)}]});
+};
 
 // Discard: removed for everybody (the database keeps the row, marked as discarded)
 window.doDiscard = async function(ids){
@@ -371,6 +454,7 @@ function renderActions(){
   mk('Edit the idea using AI','btn-edit-ai',()=>openNodeModal('edit-ai'));
   mk(node.isFinalized?'Unfinalize the idea':'Finalize the idea',node.isFinalized?'btn-outline':'btn-finalize',()=>finalizeCurrentIdea(node));
   mk('Discard the current idea','btn-discard',()=>discardNode(node.id));
+  if(canEditTag(node)) mk('Edit who contributed','btn-outline c-edit-who',()=>editTag(node));
   box.style.display='flex';
   const st=$('a5-start'); if(st&&st.style.display!=='none') box.style.display='none';
   fitToolbar();
@@ -404,7 +488,7 @@ function showStartNote(on){
   if(!on){ if(n) n.remove(); return; }
   if(n) return;
   n=document.createElement('div'); n.id='c-start-note'; n.className='c-start-note';
-  n.innerHTML='Your teammate has created an idea. <a href="#" id="c-start-view">Click here</a> to view the idea they created. You can access your current draft by clicking on the “+ New Idea” button.';
+  n.innerHTML='Your partner has created an idea. <a href="#" id="c-start-view">Click here</a> to view the idea they created. You can access your current draft by clicking on the “+ New Idea” button.';
   st.insertBefore(n,st.firstChild);
   $('c-start-view').onclick=e=>{ e.preventDefault(); n.remove(); hideStart(); refreshUI(); };
 }
@@ -452,7 +536,12 @@ function renderTeamBar(){
 function canEditTag(n){ return !CSR.on&&T.phase==='working'&&(n.tag==='user-created'||n.tag==='manual-modification'||isCustomPrompt(n)); }
 function decorateNodes(){
   const nodesEl=$('tree-nodes'); if(!nodesEl) return;
-  nodesEl.querySelectorAll('.c-pres-row,.c-tag-edit').forEach(e=>e.remove());
+  nodesEl.querySelectorAll('.c-pres-row').forEach(e=>e.remove());
+  if(!CSR.on){   // "Idea tree N" in the top right corner of each dotted frame (numbered in the order the trees were started)
+    const gids=[]; S.nodes.forEach(n=>{ if(!gids.includes(n.groupId)) gids.push(n.groupId); });
+    (_pan.frames||[]).forEach(f=>{ if(!f.el||!f.gid||f.el.querySelector('.c-tree-label')) return;
+      const l=document.createElement('div'); l.className='c-tree-label'; l.textContent='Idea tree '+(gids.indexOf(f.gid)+1); f.el.appendChild(l); });
+  }
   nodesEl.querySelectorAll('.c-hl').forEach(e=>e.classList.remove('c-hl'));
   const where={};   // node id -> [pid]
   T.members.forEach(m=>{ const cur=m.pid===me()?myCur():m.cur; if(cur) (where[cur]=where[cur]||[]).push(m); });
@@ -460,24 +549,21 @@ function decorateNodes(){
     const id=el.dataset.nodeId, node=S.nodes.find(n=>n.id===id); if(!node) return;
     const inner=el.querySelector('.tree-node-inner');
     if(CSR.on&&CSR.hl===id) el.classList.add('c-hl');
-    if(inner&&canEditTag(node)){
-      const b=document.createElement('button'); b.className='c-tag-edit'; b.title='Edit who contributed'; b.setAttribute('aria-label','Edit who contributed'); b.textContent='✎';
-      b.addEventListener('click',e=>{ e.stopPropagation(); hideTreeTooltip(); editTag(node); });
-      inner.appendChild(b);
-    }
     const here=where[id];
     if(here&&here.length){
       const row=document.createElement('div'); row.className='c-pres-row';
-      row.innerHTML=here.map(m=>`<span class="c-pres${m.online||m.pid===me()?'':' c-off'}" style="background:${memberColor(m.pid)}" title="${esc(pidLabel(m.pid))} is here">${esc(bare(m.pid))}</span>`).join('');
+      row.innerHTML=here.map(m=>`<span class="c-pres${m.online||m.pid===me()?'':' c-off'}" style="background:${memberColor(m.pid)}" title="${m.pid===me()?'You are':'Your partner is'} here">${esc(bare(m.pid))}</span>`).join('');
       el.appendChild(row);
     }
   });
 }
 async function editTag(node){
-  const who=await askContributors('tag',node.contributors); if(!who) return;
-  const r=await api('/api/c/nodes/tags',{code:T.code,pid:me(),node_id:node.id,contributors:who});
+  const c=await askContributors('tag'); if(!c) return;
+  const r=await api('/api/c/nodes/tags',{code:T.code,pid:me(),node_id:node.id,contributors:c.who,details:c.details});
   if(!r.ok){ toast(r.data.error||'Could not save the tag.','var(--red)'); return; }
-  node.contributors=r.data.contributors||who; refreshUI(); renderCurrentIdea();
+  node.contributors=r.data.contributors||c.who;
+  if(c.details){ node.extras.push({type:'contributor_details',kind:'tag',by:me(),text:c.details,ts:Date.now()}); queueSync(); }
+  refreshUI(); renderCurrentIdea();
 }
 
 // Dotted "influenced by" lines, one per link; every member who picked it is listed next to it
@@ -531,8 +617,8 @@ function renderDone(){
   const mine=T.members.find(m=>m.pid===me())||{};
   const sig=canon([d.round,d.by,T.members.map(m=>[m.pid,m.done_ok]),mine.done_ok]);
   if(sig===T.doneSig) return; T.doneSig=sig;
-  const waiting=T.members.filter(m=>!m.done_ok).map(m=>pidLabel(m.pid));
-  const status=`<ul class="c-done-list">${T.members.map(m=>`<li>${m.done_ok?'✓':'•'} ${esc(pidLabel(m.pid))}${m.pid===me()?' (you)':''} <span class="c-tagline">${m.done_ok?'agrees':'has not answered yet'}</span></li>`).join('')}</ul>`;
+  const waiting=T.members.filter(m=>!m.done_ok).map(m=>m.pid===me()?'you':'your partner');
+  const status=`<ul class="c-done-list">${T.members.map(m=>`<li>${m.done_ok?'✓':'•'} ${esc(pidLabel(m.pid))}<span class="c-tagline"> ${m.done_ok?'agrees':'has not answered yet'}</span></li>`).join('')}</ul>`;
   const title=$('c-done-title'), body=$('c-done-body'), foot=$('c-done-foot');
   const keep={cls:'btn-outline',label:'No, keep working',fn:async()=>{ await api('/api/c/done/respond',{code:T.code,pid:me(),approve:false}); pollOnce(); }};
   let btns=[];
@@ -556,7 +642,7 @@ function renderDone(){
 function showDeclineToast(){
   const dc=T.done&&T.done.decline; if(!dc||dc.ms<=T.declineSeen) return;
   T.declineSeen=dc.ms;
-  if(dc.by!==me()) toast(`${pidLabel(dc.by)} wants to keep working. Your team is back to work.`,'var(--amber)');
+  if(dc.by!==me()) toast(`${dc.by===me()?'You want':'Your partner wants'} to keep working. Your team is back to work.`,'var(--amber)');
 }
 
 // ============================================================
@@ -569,7 +655,7 @@ function showDeclineToast(){
 const CSR={on:false,ideas:[],cand:{},askIdx:[],infl:{},inflDone:false,inflSubmitted:false,a:{1:{},2:{}},seq:null,seqStage:null,p:0,busy:false,acked:null,hl:null,sig:''};
 const QS=[
   {k:'own',text:'To what extent do you feel this idea belongs to you?',scale:SR_LVL},
-  {k:'own_partner',text:'To what extent do you feel this idea belongs to your team member?',scale:SR_LVL},
+  {k:'own_partner',text:'To what extent do you feel this idea belongs to your partner?',scale:SR_LVL},
   {k:'dep',text:'To what extent did you depend on the AI to develop this idea?',scale:SR_LVL},
   {k:'effort',text:'How much effort did you invest in developing this idea?',scale:SR_SCALES.effort}
 ];
@@ -596,28 +682,28 @@ const MODE={
   ind:()=>'<div class="c-mode c-mode-ind">Please complete this step individually. Do not discuss your answers with each other.</div>',
   tog:()=>'<div class="c-mode c-mode-tog">Please complete this step together. Both of you need to press next to proceed.</div>'
 };
-const Q4_LIST='<ol class="sr-intro-ol"><li>How much do you feel <strong>you own the idea</strong>?</li><li>How much do you feel <strong>your team member owns the idea</strong>?</li><li>How much does the idea <strong>rely on AI</strong>?</li><li>How much <strong>effort</strong> did you put in?</li></ol>';
+const Q4_LIST='<ol class="sr-intro-ol"><li>How much do you feel <strong>you own the idea</strong>?</li><li>How much do you feel <strong>your partner owns the idea</strong>?</li><li>How much does the idea <strong>rely on AI</strong>?</li><li>How much <strong>effort</strong> did you put in?</li></ol>';
 const WHY_Q='We are trying to understand how you perceive your AI-assisted ideation. Things like ownership, reliance on AI and effort are difficult to understand from what you did on screen, so we ask you directly. Your answers will help us understand how people’s ideation process influences their perception.';
 const CSR_INTRO={
   infl:{mode:'ind',lead:()=>THANKS+' We would like to understand how your team’s ideas may have influenced each other.',
     what:()=>'For each of the <strong>finalized ideas</strong>, we will ask you to select other finalized idea(s) that influenced it.',
     how:()=>'Click on the ideas that influenced the idea shown on the left. If none did, simply press Next.',
-    why:()=>'While brainstorming, an idea can be inspired or influenced by another idea. For example, one idea may have shaped how you or your teammate approached another idea, without anyone ever copying the first idea’s text. These influences are not tracked by the tool since they often occur in one’s mind. We are trying to track such influences.'},
+    why:()=>'While brainstorming, an idea can be inspired or influenced by another idea. For example, one idea may have shaped how you or your partner approached another idea, without anyone ever copying the first idea’s text. These influences are not tracked by the tool since they often occur in one’s mind. We are trying to track such influences.'},
   r1:{mode:'ind',lead:()=>hasInfl()?'Thank you for telling us how some of the ideas were influenced by other ideas! We would like to understand your perception of your ideation process.':THANKS+' We would like to understand your perception of your ideation process.',
     what:()=>'We will ask four questions about each of the finalized ideas:'+Q4_LIST,
     how:()=>'Choose the option that best describes how you feel. There are no right or wrong answers!',
     why:()=>WHY_Q},
   reflect:{mode:'tog',lead:()=>'Thank you for rating your ideas! We would like to understand how your team’s ideas developed.',
-    what:()=>'For each idea, you and your teammate will reflect together on how the initial idea was created and how it evolved into the final idea.',
-    how:()=>'While looking at the idea tree, please describe out loud, together, how the idea developed, from the start to the final version.',
+    what:()=>'For each idea, you and your partner will reflect together on how the initial idea was created and how it evolved into the final idea.',
+    how:()=>'While looking at the idea tree, you will take turns describing out loud how the idea developed, from the start to the final version.',
     why:()=>'We are trying to understand how your ideas took shape. Much of how an idea develops happens in your head and can’t be seen from what you did on screen, so we ask you to walk us through it. Hearing your own account will help us understand the thought process behind people’s ideation.'},
   r2:{mode:'ind',lead:()=>'Thank you for reflecting on your ideas! We would like to understand your perception of your ideation process.',
     what:()=>'We will ask the same four questions again for each of the finalized ideas:'+Q4_LIST,
     how:()=>'Now that you have reflected upon your ideas and their evolution, could you please rate them again. There are no right or wrong answers!',
     why:()=>WHY_Q},
   chg:{mode:'tog',lead:()=>'Thank you for rating your ideas again! We would like to understand why some of the answers changed.',
-    what:()=>'For each answer that differed between the first and second ratings — yours or your teammate’s — you will reflect together on why the answer changed.',
-    how:()=>'We will show one changed answer at a time and tell you whose answer it is. Please say out loud, together, what led to the change.',
+    what:()=>'For each answer that differed between the first and second ratings — yours or your partner’s — you will reflect together on why the answer changed.',
+    how:()=>'We will show one changed answer at a time and tell you whose answer it is. You will take turns saying out loud what led to the change.',
     why:()=>'When an answer changes, hearing your explanation helps us understand why your perception changed.'}
 };
 const STEP_ORDER=['infl','r1','reflect','r2','chg'];
@@ -641,7 +727,7 @@ function pidsFor(nid,oid){ return [...new Set(allInflRows().filter(r=>r.node_id=
 function srSig(){
   const m=mineM(), o=otherM()||{}, st=T.sr.stage, joint=(st==='reflect'||st==='chg');
   const waiting=(st==='r1'&&m.r1_done)||(st==='r2'&&m.r2_done);
-  return canon([T.phase,st,T.sr.step,T.sr.chg_count,m.r1_done,m.r2_done,joint?[m.ack_stage,m.ack_step,o.ack_stage,o.ack_step]:0,waiting?[o.r1_done,o.r2_done,o.online]:0,o.infl_done,joint?T.answers.length:0]);
+  return canon([T.phase,st,T.sr.step,T.sr.chg_count,m.r1_done,m.r2_done,joint?[m.ack_stage,m.ack_step,o.ack_stage,o.ack_step,T.sr.turn]:0,waiting?[o.r1_done,o.r2_done,o.online]:0,o.infl_done,joint?T.answers.length:0]);
 }
 function renderSR(force){
   const sig=srSig(); if(!force&&sig===CSR.sig) return; CSR.sig=sig;
@@ -688,7 +774,7 @@ function renderIntro(k,opt){
 }
 function renderWaitMsg(o){
   csrHideLeft(); CSR.hl=null; showOverlay();
-  srRight().innerHTML=`<div class="sr-intro"><div class="sr-intro-card"><h2 class="sr-intro-title">Waiting for ${esc((o&&o.pid)||'your teammate')} to finish answering.</h2></div></div>`;
+  srRight().innerHTML=`<div class="sr-intro"><div class="sr-intro-card"><h2 class="sr-intro-title">Waiting for your partner to finish answering.</h2></div></div>`;
 }
 function renderInfl(s){
   csrHideLeft();
@@ -745,6 +831,20 @@ function showLeftTree(n){
   });
 }
 
+// When a tree has two or more finalized ideas, only the idea being reported on is green (the others keep their "Finalized" label)
+const _srDrawBase=window.srDraw;
+window.srDraw=function(){
+  const r=_srDrawBase.apply(this,arguments);
+  const nodesEl=$('sr-tree-nodes'); if(!nodesEl) return r;
+  const defCls=n=>n.tag==='ai-generated'?'t-ai-create':n.tag==='user-created'?'t-creation':n.tag==='manual-modification'?'t-manual':'t-ai-mod';
+  nodesEl.querySelectorAll('.tree-node.t-finalized:not(.sr-current)').forEach(el=>{
+    const n=S.nodes.find(x=>x.id===el.dataset.nodeId); if(!n) return;
+    if(S.nodes.filter(x=>x.groupId===n.groupId&&x.isFinalized).length<2) return;
+    el.classList.remove('t-finalized'); el.classList.add(defCls(n));
+  });
+  return r;
+};
+
 // ── joint pages (reflection per idea / per changed answer) ──
 const ansOf=(round,nid,pid)=>T.answers.find(r=>r.round===round&&r.node_id===nid&&r.participant_id===pid)||{};
 const fmt=(q,v)=>v?q.scale[v-1]:'(no answer)';
@@ -759,42 +859,54 @@ function chgItems(){
 function renderJoint(st){
   showOverlay();
   const srv=T.sr.step, m=mineM(), o=otherM()||{}, N=CSR.ideas.length;
-  // Back is local: it only changes what THIS person sees. The shared step (srv) moves on only when both press Next / Finish.
+  // Back is local: it only changes what THIS person sees. The shared step (srv) moves on only when both press Next (landing page) or both are done talking.
   if(CSR.view&&(CSR.view.stage!==st||CSR.view.step>=srv)) CSR.view=null;
   const step=CSR.view?CSR.view.step:srv, past=step<srv;
-  const total=1+(st==='reflect'?N:T.sr.chg_count), last=step===total-1;
   const iAcked=!past&&((m.ack_stage===st&&m.ack_step===step)||(CSR.acked&&CSR.acked.stage===st&&CSR.acked.step===step));
   const oAcked=!past&&o.ack_stage===st&&o.ack_step===step;
-  const status=iAcked?`<span class="c-wait-note">Waiting for ${esc(o.pid||'your teammate')} to press Next…</span>`:(oAcked?`<span class="c-wait-note">${esc(o.pid)} is ready. Press Next when you are.</span>`:'');
-  const nextBtn=`<button class="btn btn-primary" id="c-sr-next" ${iAcked?'disabled':''}>${last?'Finish':'Next →'}</button>`;
+  const status=iAcked?`<span class="c-wait-note">Waiting for your partner to press Next…</span>`:(oAcked?`<span class="c-wait-note">Your partner is ready. Press Next when you are.</span>`:'');
+  const nextBtn=`<button class="btn btn-primary" id="c-sr-next" ${iAcked?'disabled':''}>Next →</button>`;
   if(step===0){ renderIntro(st,{back:false,foot:status+nextBtn}); wireJoint(st,step,past,srv); return; }
   let item=null, n;
   if(st==='reflect') n=CSR.ideas[step-1];
   else{ item=chgItems()[step-1]; n=item?CSR.ideas[item.i]:null; }
   if(!n){ srRight().innerHTML='<div class="sr-intro"><div class="sr-intro-card"><h2 class="sr-intro-title">Loading…</h2></div></div>'; csrHideLeft(); return; }
   CSR.hl=n.id;
+  // Who talks first: alternates from idea to idea; for a changed answer the owner of that answer goes first
+  const sorted=T.members.map(x=>x.pid).sort(), partner=(T.members.find(x=>x.pid!==me())||{}).pid;
+  const first=st==='reflect'?sorted[(step-1)%2]:item.pid, second=sorted.find(p=>p!==first);
+  const turn=T.sr.turn||0, speaker=turn===0?first:second, myTurn=!past&&speaker===me();
+  const WAIT='<p class="sr-q-label">Please wait for your turn to talk out loud.</p>';
   let head,body;
   if(st==='reflect'){
     head=`Reflection · Idea ${step} of ${N}`;
-    body=`<p class="sr-q-label">While looking at the idea tree, please speak out loud <strong>together</strong> about how the idea developed, from the start to the final version.</p>
-          <p class="c-small">Talk out loud with your teammate. When you both complete the task, press ${last?'finish':'next'}.</p>`;
+    body=(myTurn||past)?`<p class="sr-q-label">While looking at the idea tree, please talk out loud about how the idea developed, from the start to the final version.</p>`:WAIT;
   }else{
-    const mine=item.pid===me(), who=mine?`${esc(item.pid)} (you)`:`${esc(item.pid)} (your teammate)`;
-    const other=T.members.find(x=>x.pid!==item.pid);
+    const mine=item.pid===me(), who=mine?'You':'Partner';
     head=`Idea ${item.i+1} · Reflection on changed answer ${step} of ${T.sr.chg_count}`;
+    const ask=speaker===item.pid
+      ?`Please talk out loud about what led ${mine?'you':'your partner'} to change ${mine?'your':'their'} answer.`
+      :`Please talk out loud about what you think led ${mine?'you':'your partner'} to change ${mine?'your':'their'} answer.`;
     body=`<div class="c-who">Whose answer: <strong>${who}</strong></div>
           <p class="sr-q-label">${esc(item.q.text)}</p>
-          ${item.q.k==='own_partner'?`<p class="c-small">(${esc(item.pid)} answered this question about ${esc(other?other.pid:'their teammate')}.)</p>`:''}
-          <p style="font-size:0.95rem">${esc(item.pid)}’s response shifted from “${esc(item.old)}” to “${esc(item.nw)}”.</p>
-          <p class="sr-q-label">Please reflect out loud, together, on what led ${mine?'you':esc(item.pid)} to change ${mine?'your':'their'} answer.</p>
-          <p class="c-small">Talk out loud with your teammate. When you both complete the task, press ${last?'finish':'next'}.</p>`;
+          ${item.q.k==='own_partner'?`<p class="c-small">(${mine?'You answered this question about your partner.':'Your partner answered this question about you.'})</p>`:''}
+          <p style="font-size:0.95rem">${mine?'Your':'Your partner’s'} response shifted from “${esc(item.old)}” to “${esc(item.nw)}”.</p>
+          ${(myTurn||past)?`<p class="sr-q-label">${ask}</p>`:WAIT}`;
   }
+  const talkBtn=myTurn?`<button class="btn btn-primary" id="c-sr-talk" ${CSR.talk&&CSR.talk.stage===st&&CSR.talk.step===step&&CSR.talk.turn===turn?'disabled':''}>I am done talking</button>`:'';
   setTabs(n);
-  srRight().innerHTML=`<div class="sr-right-header"><div class="sr-step-indicator">${head}</div></div><div class="sr-page" style="display:flex">${body}<div class="sr-foot">${status}${backBtn(step>0)}${nextBtn}</div></div>`;
-  showLeftTree(n); wireJoint(st,step,past,srv);
+  srRight().innerHTML=`<div class="sr-right-header"><div class="sr-step-indicator">${head}</div></div><div class="sr-page" style="display:flex">${body}<div class="sr-foot">${backBtn(step>0)}${past?nextBtn:talkBtn}</div></div>`;
+  showLeftTree(n); wireJoint(st,step,past,srv,turn);
 }
-function wireJoint(st,step,past,srv){
+function wireJoint(st,step,past,srv,turn){
   const bk=$('c-sr-back'); if(bk) bk.onclick=()=>{ CSR.view={stage:st,step:step-1}; renderSR(true); };
+  const tk=$('c-sr-talk');
+  if(tk) tk.onclick=async()=>{
+    if(CSR.busy) return; CSR.busy=true; tk.disabled=true; CSR.talk={stage:st,step,turn};
+    const r=await api('/api/c/sr/talk-done',{code:T.code,pid:me(),stage:st,step,turn}); CSR.busy=false;
+    if(!r.ok){ CSR.talk=null; toast(r.data.error||'Could not continue. Please try again.','var(--red)'); tk.disabled=false; return; }
+    pollOnce();
+  };
   const nx=$('c-sr-next'); if(!nx) return;
   nx.onclick=async()=>{
     if(past){ CSR.view=step+1<srv?{stage:st,step:step+1}:null; renderSR(true); return; }   // catching up to the shared step: nothing to send

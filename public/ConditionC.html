@@ -98,7 +98,7 @@
 </div>
 <div class="modal-overlay" id="c-wait-modal" style="display:none">
   <div class="modal c-done-modal">
-    <div class="modal-body" style="text-align:center"><p id="c-wait-text">Waiting for your teammate to finish reading the instructions</p><p id="c-wait-sub" style="display:none"></p></div>
+    <div class="modal-body" style="text-align:center"><p id="c-wait-text">Waiting for your partner to finish reading the instructions</p><p id="c-wait-sub" style="display:none"></p></div>
   </div>
 </div>
 <div class="modal-overlay" id="c-done-modal" style="display:none">
@@ -115,6 +115,8 @@
       <p class="c-contrib-hint">Select everyone who contributed (you can choose more than one).</p>
       <div id="c-contrib-list" class="c-contrib-list"></div>
       <p class="field-error" id="c-contrib-err" style="display:none">Please choose at least one person.</p>
+      <label class="c-contrib-details-label" for="c-contrib-details">Would you like to add any details? <span>(optional)</span></label>
+      <textarea id="c-contrib-details" class="field-textarea" rows="3"></textarea>
     </div>
     <div class="modal-foot">
       <button class="btn btn-outline" id="c-contrib-cancel">Cancel</button>
