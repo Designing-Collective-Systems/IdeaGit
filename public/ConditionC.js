@@ -149,12 +149,13 @@ function checkReminder(d){
   if(T.reminded||!d.started_ms||d.now_ms-d.started_ms<180000) return;
   T.reminded=true; let seen=false;
   try{ seen=sessionStorage.getItem('ideaforestC_rem_'+T.code)==='1'; sessionStorage.setItem('ideaforestC_rem_'+T.code,'1'); }catch(e){}
-  if(!seen) showBanner('Reminder: You can talk to each other when generating and editing ideas!');
+  if(!seen) showBanner('Reminder: You can talk to each other when generating and editing ideas!','info');
 }
-// Banners stay until they are clicked once
-function showBanner(text){
-  let box=$('c-banners'); if(!box){ box=document.createElement('div'); box.id='c-banners'; document.body.appendChild(box); }
-  const b=document.createElement('div'); b.className='c-banner'; b.innerHTML=`<span>${esc(text)}</span><span class="c-banner-x" aria-hidden="true">×</span>`;
+// Banners stay until they are clicked once. They appear over the idea tree: green = finalized, red = discarded, blue = reminder
+function showBanner(text,kind){
+  let box=$('c-banners');
+  if(!box){ box=document.createElement('div'); box.id='c-banners'; (document.querySelector('.a5-tree')||document.body).appendChild(box); }
+  const b=document.createElement('div'); b.className='c-banner c-banner-'+(kind||'info'); b.innerHTML=`<span>${esc(text)}</span><span class="c-banner-x" aria-hidden="true">×</span>`;
   b.onclick=()=>b.remove(); box.appendChild(b);
 }
 function enterIdeation(){
@@ -210,8 +211,8 @@ function ingestNodes(rows){
     Object.assign(ex,inc); _synced[ex.id]=dirtyKey(nodeToRow(ex)); changed=true;   // same object: open popups keep pointing at it
   });
   if(changed&&S.currentNodeId&&!S.nodes.find(n=>n.id===S.currentNodeId)){ S.currentNodeId=null; S.currentGroupId=null; }
-  if(pFin) showBanner('Your partner finalized an idea');
-  if(pDis) showBanner('Your partner discarded an idea');
+  if(pFin) showBanner('Your partner finalized an idea','fin');
+  if(pDis) showBanner('Your partner discarded an idea','dis');
   return changed;
 }
 function reselectAfterRemoval(row){
@@ -264,12 +265,12 @@ window.nodeTagParts = function(node){
 // ── "Who contributed to this idea / edit / prompt?" ───────────
 // Nothing is selected to begin with; an optional text box lets the participant add details.
 const CONTRIB_TITLE={idea:'Who contributed to this idea?',edit:'Who contributed to this edit?',prompt:'Who contributed to this prompt?',tag:'Who contributed to this idea version?'};
-function askContributors(kind){
+function askContributors(kind,pre,preDetails){
   return new Promise(resolve=>{
     const list=(T.members.length?T.members.map(m=>m.pid):[me()]).sort((a,b)=>(b===me())-(a===me()));
     $('c-contrib-title').textContent=CONTRIB_TITLE[kind]||CONTRIB_TITLE.idea;
-    $('c-contrib-list').innerHTML=list.map(p=>`<label class="c-contrib-opt"><input type="checkbox" value="${esc(p)}"><span class="c-dot" style="background:${memberColor(p)}"></span>${esc(nm(p,true))}</label>`).join('');
-    $('c-contrib-details').value='';
+    $('c-contrib-list').innerHTML=list.map(p=>`<label class="c-contrib-opt"><input type="checkbox" value="${esc(p)}"${(pre||[]).includes(p)?' checked':''}><span class="c-dot" style="background:${memberColor(p)}"></span>${esc(nm(p,true))}</label>`).join('');
+    $('c-contrib-details').value=preDetails||'';
     $('c-contrib-err').style.display='none';
     const done=v=>{ $('c-contrib-modal').style.display='none'; resolve(v); };
     $('c-contrib-ok').onclick=()=>{
@@ -392,7 +393,7 @@ window.addSideNote=function(parentEl,node,left,top,w){
   line.appendChild(b);
 };
 function copyText(t){
-  const ok=()=>toast('Prompt copied');
+  const ok=()=>toast('Prompt copied to clipboard');
   const fb=()=>{ const ta=document.createElement('textarea'); ta.value=t; ta.style.cssText='position:fixed;opacity:0'; document.body.appendChild(ta); ta.select(); try{ document.execCommand('copy'); ok(); }catch(e){} ta.remove(); };
   if(navigator.clipboard&&navigator.clipboard.writeText) navigator.clipboard.writeText(t).then(ok,fb); else fb();
 }
@@ -533,7 +534,7 @@ function renderTeamBar(){
   bar.innerHTML=`<span class="c-team-code" title="Share this number so others can join">Team ${esc(T.code||'')}</span>`+
     T.members.map(m=>`<span class="c-chip${m.online?'':' c-off'}" title="${esc(pidLabel(m.pid))}${m.online?'':' (offline)'}"><span class="c-dot" style="background:${memberColor(m.pid)}"></span>${esc(bare(m.pid))}</span>`).join('');
 }
-function canEditTag(n){ return !CSR.on&&T.phase==='working'&&(n.tag==='user-created'||n.tag==='manual-modification'||isCustomPrompt(n)); }
+function canEditTag(n){ return !CSR.on&&(T.phase==='working'||T.phase==='finished')&&(n.tag==='user-created'||n.tag==='manual-modification'||isCustomPrompt(n)); }
 function decorateNodes(){
   const nodesEl=$('tree-nodes'); if(!nodesEl) return;
   nodesEl.querySelectorAll('.c-pres-row').forEach(e=>e.remove());
@@ -558,7 +559,8 @@ function decorateNodes(){
   });
 }
 async function editTag(node){
-  const c=await askContributors('tag'); if(!c) return;
+  const lastD=(node.extras||[]).filter(x=>x&&x.type==='contributor_details').sort((a,b)=>(a.ts||0)-(b.ts||0)).pop();
+  const c=await askContributors('tag',node.contributors||[],lastD?lastD.text:''); if(!c) return;
   const r=await api('/api/c/nodes/tags',{code:T.code,pid:me(),node_id:node.id,contributors:c.who,details:c.details});
   if(!r.ok){ toast(r.data.error||'Could not save the tag.','var(--red)'); return; }
   node.contributors=r.data.contributors||c.who;
