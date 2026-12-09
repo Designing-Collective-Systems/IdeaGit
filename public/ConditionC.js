@@ -147,9 +147,8 @@ function renderIntroGate(){
 // Three minutes after both partners started ideating: a reminder (the timer itself is never shown). Once per team and browser.
 function checkReminder(d){
   if(T.reminded||!d.started_ms||d.now_ms-d.started_ms<180000) return;
-  T.reminded=true; let seen=false;
-  try{ seen=sessionStorage.getItem('ideaforestC_rem_'+T.code)==='1'; sessionStorage.setItem('ideaforestC_rem_'+T.code,'1'); }catch(e){}
-  if(!seen) showBanner('Reminder: You can talk to each other when generating and editing ideas!','info');
+  T.reminded=true;
+  showBanner('Reminder: You can talk to each other when generating and editing ideas!','info');
 }
 // A minute after both partners have started at least one idea of their own: how to see and edit the partner's ideas (once per team and browser)
 function checkViewReminder(){
@@ -157,9 +156,8 @@ function checkViewReminder(){
   const firsts=T.members.map(m=>Math.min(...S.nodes.filter(n=>!n.parentId&&n.createdBy===m.pid).map(n=>n.ts||Infinity)));
   if(firsts.some(t=>!isFinite(t))) return;
   if(Date.now()-Math.max(...firsts)<60000) return;
-  T.viewReminded=true; let seen=false;
-  try{ seen=sessionStorage.getItem('ideaforestC_rem2_'+T.code)==='1'; sessionStorage.setItem('ideaforestC_rem2_'+T.code,'1'); }catch(e){}
-  if(!seen) showBanner('Reminder: You can view and edit the ideas created by your partner by clicking on the node they created!','info');
+  T.viewReminded=true;
+  showBanner('Reminder: You can view and edit the ideas created by your partner by clicking on the node they created!','info');
 }
 // Banners stay until they are clicked once. They appear over the idea tree: green = finalized, red = discarded, blue = reminder
 function showBanner(text,kind){

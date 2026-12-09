@@ -527,15 +527,102 @@ if(r.ok)location.reload();else alert('Could not delete the team.');});</script>`
     res.json({ ok: true });
   }));
 
-  // CSV exports for the researchers (same password as /admin):  /admin/c/teams.csv, members, nodes, influence, ownership, tag_log
+  // ── Data download for the researchers (same password as /admin): /admin/c ──
+  // ONE csv: one row per idea version (node), for every ticked team, with both members' contributions, influence picks, ownership answers and self-reports in columns.
+  const TABLES = ['teams', 'members', 'nodes', 'tag_log', 'influence', 'ownership', 'selfreport', 'joint_log'];
+  const ORDER = { nodes: 'team_code, created_at_ms', tag_log: 'id', joint_log: 'id', teams: 'created_at' };
+  const pickTeams = req => String(req.query.teams || '').split(',').map(x => x.trim()).filter(Boolean);   // none given = all teams
+  async function tableCsv(name, teams) {
+    const where = teams.length ? 'WHERE team_code = ANY($1)' : '';
+    const r = await q(`SELECT * FROM ideagit_c_${name} ${where} ORDER BY ${ORDER[name] || 'team_code'}`, teams.length ? [teams] : []);
+    const cols = r.fields.map(f => f.name);
+    return '﻿' + [cols.join(',')].concat(r.rows.map(row => cols.map(c => csvCell(row[c])).join(','))).join('\n');
+  }
+  async function combinedCsv(teams) {
+    const where = teams.length ? 'WHERE team_code = ANY($1)' : '', prm = teams.length ? [teams] : [];
+    const get = async (t, order) => (await q(`SELECT * FROM ideagit_c_${t} ${where} ORDER BY ${order}`, prm)).rows;
+    const [T, M, N, TL, INF, OWN, SR] = await Promise.all([get('teams', 'created_at'), get('members', 'team_code, member_no'), get('nodes', 'team_code, created_at_ms'),
+      get('tag_log', 'id'), get('influence', 'team_code'), get('ownership', 'team_code'), get('selfreport', 'team_code, round')]);
+    const by = (rows, f) => rows.reduce((o, r) => ((o[f(r)] = o[f(r)] || []).push(r), o), {});
+    const teamOf = Object.fromEntries(T.map(t => [t.team_code, t])), mem = by(M, r => r.team_code), nodesBy = by(N, r => r.team_code);
+    const tlBy = by(TL, r => r.team_code + '|' + r.node_id);
+    const inflBy = by(INF.filter(r => r.checked), r => r.team_code + '|' + r.node_id + '|' + r.participant_id);
+    const ownBy = Object.fromEntries(OWN.map(r => [r.team_code + '|' + r.node_id + '|' + r.participant_id, r]));
+    const srBy = Object.fromEntries(SR.map(r => [r.team_code + '|' + r.node_id + '|' + r.participant_id + '|' + r.round, r]));
+    const iso = v => v ? new Date(v).toISOString() : '';
+    const head = ['team_code', 'team_stage', 'ideating_started_at', 'team_finished_at', 'm1_participant_id', 'm2_participant_id',
+      'tree_number', 'node_id', 'group_id', 'parent_id', 'depth', 'n_children', 'type', 'tag', 'is_ai_node', 'is_finalized', 'is_discarded', 'discarded_by', 'on_finalized_path',
+      'created_at', 'created_ms', 'created_by', 'created_by_member', 'custom_prompt', 'title', 'body', 'user_prompt', 'ai_response',
+      'contributors', 'contributed_by_m1', 'contributed_by_m2', 'contributor_details', 'contributor_edits', 'contributor_log', 'extras'];
+    ['m1', 'm2'].forEach(m => head.push(`${m}_influenced_by`, `${m}_ownership`, `${m}_ownership_label`, `${m}_ownership_explanation`,
+      `${m}_own_r1`, `${m}_own_partner_r1`, `${m}_dep_r1`, `${m}_effort_r1`, `${m}_own_r2`, `${m}_own_partner_r2`, `${m}_dep_r2`, `${m}_effort_r2`, `${m}_changed_questions`));
+    const out = [head.join(',')];
+    for (const code of Object.keys(nodesBy).sort()) {
+      const t = teamOf[code] || {}, ms = (mem[code] || []).slice(0, 2), rows = nodesBy[code], byId = Object.fromEntries(rows.map(r => [r.node_id, r]));
+      const live = rows.filter(r => !r.deleted), kids = {}; live.forEach(r => { if (r.parent_id && byId[r.parent_id]) kids[r.parent_id] = (kids[r.parent_id] || 0) + 1; });
+      const depth = r => { let d = 0, c = r; while (c && c.parent_id && byId[c.parent_id] && d < 500) { c = byId[c.parent_id]; d++; } return d; };
+      const onFin = new Set(); live.filter(r => r.is_finalized).forEach(r => { let c = r, g = 0; while (c && g++ < 500) { onFin.add(c.node_id); c = c.parent_id ? byId[c.parent_id] : null; } });
+      const groups = []; rows.forEach(r => { const g = r.group_id || r.node_id; if (!groups.includes(g)) groups.push(g); });
+      const pidNo = Object.fromEntries(ms.map((m, i) => [m.participant_id, i + 1]));
+      for (const r of rows) {
+        const ex = Array.isArray(r.extras) ? r.extras : [], contrib = Array.isArray(r.contributors) ? r.contributors : [];
+        const det = ex.filter(x => x && x.type === 'contributor_details').sort((a, b) => (a.ts || 0) - (b.ts || 0)).pop();
+        const log = (tlBy[code + '|' + r.node_id] || []).map(x => ({ by: x.edited_by, old: x.old_contributors, new: x.new_contributors, details: x.details, ts: iso(x.ts) }));
+        const line = [code, t.phase, iso(t.instructions_done_at), iso(t.finished_at), (ms[0] || {}).participant_id || '', (ms[1] || {}).participant_id || '',
+          groups.indexOf(r.group_id || r.node_id) + 1, r.node_id, r.group_id, r.parent_id, depth(r), kids[r.node_id] || 0, r.type, r.tag,
+          r.tag === 'ai-generated' || r.tag === 'ai-modification' ? 1 : 0, r.is_finalized ? 1 : 0, r.deleted ? 1 : 0, r.deleted_by, onFin.has(r.node_id) && !r.deleted ? 1 : 0,
+          iso(r.created_at), r.created_at_ms, r.created_by, pidNo[r.created_by] || '', ex.some(x => x && x.type === 'custom_prompt') ? 1 : 0, r.title, r.body, r.user_prompt, r.ai_response,
+          JSON.stringify(contrib), ms[0] && contrib.includes(ms[0].participant_id) ? 1 : 0, ms[1] && contrib.includes(ms[1].participant_id) ? 1 : 0,
+          det ? det.text : '', log.length, log.length ? JSON.stringify(log) : '', JSON.stringify(ex)];
+        for (const m of [ms[0], ms[1]]) {
+          const pid = m && m.participant_id, k = code + '|' + r.node_id + '|' + pid;
+          if (!pid) { line.push(...Array(13).fill('')); continue; }
+          const o = ownBy[k], a = srBy[k + '|1'], b = srBy[k + '|2'], fin = r.is_finalized && !r.deleted;
+          line.push(fin ? JSON.stringify((inflBy[k] || []).map(x => x.from_node_id)) : '', o ? o.ownership : '', o ? o.ownership_label : '', o ? o.explanation : '',
+            a ? a.own : '', a ? a.own_partner : '', a ? a.dep : '', a ? a.effort : '', b ? b.own : '', b ? b.own_partner : '', b ? b.dep : '', b ? b.effort : '',
+            b && b.changed_questions ? JSON.stringify(b.changed_questions) : '');
+        }
+        out.push(line.map(csvCell).join(','));
+      }
+    }
+    return '﻿' + out.join('\n');
+  }
+
+  app.get('/admin/c', adminAuth, need, wrap(async (req, res) => {
+    const rows = (await q(`SELECT t.team_code, t.phase, t.created_at,
+        (SELECT string_agg(m.participant_id, ', ' ORDER BY m.member_no) FROM ideagit_c_members m WHERE m.team_code=t.team_code) AS pids,
+        (SELECT count(*)::int FROM ideagit_c_nodes n WHERE n.team_code=t.team_code AND NOT n.deleted) AS ideas,
+        (SELECT count(*)::int FROM ideagit_c_nodes n WHERE n.team_code=t.team_code AND NOT n.deleted AND n.is_finalized) AS finalized
+      FROM ideagit_c_teams t ORDER BY t.created_at DESC`)).rows;
+    const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const STAGE = { lobby: 'Waiting', working: 'Ideating', self_report: 'Questions', finished: 'Finished' };
+    res.type('html').send(`<!DOCTYPE html><meta charset="utf-8"><title>Condition C · data</title>
+<style>body{font:15px system-ui;margin:30px;max-width:980px;color:#222}h2{margin-top:0}table{border-collapse:collapse;width:100%;margin:14px 0}td,th{border-bottom:1px solid #ddd;padding:8px;text-align:left}
+button{background:#2563eb;color:#fff;border:0;border-radius:6px;padding:8px 14px;cursor:pointer;font:inherit}button:disabled{background:#9ca3af;cursor:not-allowed}.muted{color:#666}</style>
+<h2>Condition C · download data</h2>
+<p class="muted">All teams are ticked. Untick the teams you do not want. One CSV is downloaded, with one row per idea version and the answers of <b>both</b> members of every ticked team.</p>
+<table><tr><th><input type="checkbox" id="all" checked title="Select all"></th><th>Team ID</th><th>Participants</th><th>Stage</th><th>Ideas</th><th>Finalized</th><th>Created (UTC)</th></tr>
+${rows.map(r => `<tr><td><input type="checkbox" class="t" checked value="${esc(r.team_code)}"></td><td>${esc(r.team_code)}</td><td>${esc(r.pids || '')}</td><td>${esc(STAGE[r.phase] || r.phase)}</td><td>${r.ideas}</td><td>${r.finalized}</td><td>${esc(new Date(r.created_at).toISOString().slice(0, 16).replace('T', ' '))}</td></tr>`).join('') || '<tr><td colspan="7">No teams yet.</td></tr>'}
+</table>
+<p><button id="dl">Download data (CSV)</button> <span id="n" class="muted"></span></p>
+<p class="muted"><a href="/admin/c/teams">Delete teams</a></p>
+<script>
+const $=s=>[...document.querySelectorAll(s)], sel=()=>$('.t:checked').map(x=>x.value);
+function upd(){const n=sel().length;document.getElementById('dl').disabled=!n;document.getElementById('n').textContent=n+' of '+$('.t').length+' teams selected';}
+document.getElementById('all').onchange=e=>{$('.t').forEach(x=>x.checked=e.target.checked);upd();};
+$('.t').forEach(x=>x.onchange=upd); upd();
+document.getElementById('dl').onclick=()=>{location.href='/admin/c/data.csv?teams='+encodeURIComponent(sel().join(','));};
+</script>`);
+  }));
+  app.get('/admin/c/data.csv', adminAuth, need, wrap(async (req, res) => {
+    const teams = pickTeams(req);   // none given = every team
+    res.set('Content-Type', 'text/csv; charset=utf-8').set('Content-Disposition', 'attachment; filename="conditionC_data.csv"').send(await combinedCsv(teams));
+  }));
+  // single CSV; ?teams=A,B limits it to those teams (no ?teams = every team)
   app.get('/admin/c/:name.csv', adminAuth, need, wrap(async (req, res) => {
     const name = req.params.name;
-    if (!['teams', 'members', 'nodes', 'influence', 'selfreport', 'ownership', 'tag_log', 'joint_log'].includes(name)) return bad(res, 'Unknown table.', 404);
-    const order = { nodes: 'team_code, created_at_ms', tag_log: 'id', joint_log: 'id', teams: 'created_at' }[name] || 'team_code';
-    const rows = (await q(`SELECT * FROM ideagit_c_${name} ORDER BY ${order}`)).rows;
-    const cols = rows.length ? Object.keys(rows[0]) : [];
-    const csv = [cols.join(',')].concat(rows.map(r => cols.map(c => csvCell(r[c])).join(','))).join('\n');
-    res.set('Content-Type', 'text/csv; charset=utf-8').set('Content-Disposition', `attachment; filename="conditionC_${name}.csv"`).send('﻿' + csv);
+    if (!TABLES.includes(name)) return bad(res, 'Unknown table.', 404);
+    res.set('Content-Type', 'text/csv; charset=utf-8').set('Content-Disposition', `attachment; filename="conditionC_${name}.csv"`).send(await tableCsv(name, pickTeams(req)));
   }));
 }
 
