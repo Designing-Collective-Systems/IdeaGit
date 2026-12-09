@@ -126,7 +126,7 @@ function handlePoll(d){
   if(msigChanged) renderTeamBar();
   if(d.phase==='instructions'){ renderGate(); return; }
   hideGate();
-  if(d.phase==='working'){ renderDone(); showDeclineToast(); checkReminder(d); }
+  if(d.phase==='working'){ renderDone(); showDeclineToast(); checkReminder(d); checkViewReminder(); }
   else{
     hideDone();
     if(d.phase==='finished'&&!CSR.on){ if(!CSR.over) renderFinal(); return; }   // done: back to the normal, interactive tree
@@ -151,10 +151,21 @@ function checkReminder(d){
   try{ seen=sessionStorage.getItem('ideaforestC_rem_'+T.code)==='1'; sessionStorage.setItem('ideaforestC_rem_'+T.code,'1'); }catch(e){}
   if(!seen) showBanner('Reminder: You can talk to each other when generating and editing ideas!','info');
 }
+// A minute after both partners have started at least one idea of their own: how to see and edit the partner's ideas (once per team and browser)
+function checkViewReminder(){
+  if(T.viewReminded||!T.members||T.members.length<2) return;
+  const firsts=T.members.map(m=>Math.min(...S.nodes.filter(n=>!n.parentId&&n.createdBy===m.pid).map(n=>n.ts||Infinity)));
+  if(firsts.some(t=>!isFinite(t))) return;
+  if(Date.now()-Math.max(...firsts)<60000) return;
+  T.viewReminded=true; let seen=false;
+  try{ seen=sessionStorage.getItem('ideaforestC_rem2_'+T.code)==='1'; sessionStorage.setItem('ideaforestC_rem2_'+T.code,'1'); }catch(e){}
+  if(!seen) showBanner('Reminder: You can view and edit the ideas created by your partner by clicking on the node they created!','info');
+}
 // Banners stay until they are clicked once. They appear over the idea tree: green = finalized, red = discarded, blue = reminder
 function showBanner(text,kind){
-  let box=$('c-banners');
-  if(!box){ box=document.createElement('div'); box.id='c-banners'; (document.querySelector('.a5-tree')||document.body).appendChild(box); }
+  const id=kind==='info'?'c-banners-mid':'c-banners';   // reminders in the middle of the tree area, the others at the bottom; each group stacks
+  let box=$(id);
+  if(!box){ box=document.createElement('div'); box.id=id; (document.querySelector('.a5-tree')||document.body).appendChild(box); }
   const b=document.createElement('div'); b.className='c-banner c-banner-'+(kind||'info'); b.innerHTML=`<span>${esc(text)}</span><span class="c-banner-x" aria-hidden="true">×</span>`;
   b.onclick=()=>b.remove(); box.appendChild(b);
 }
