@@ -488,7 +488,7 @@ function register(app, adminAuth) {
         await client.query('ROLLBACK'); return res.json({ ok: true, stale: true });
       }
       await client.query('INSERT INTO ideagit_c_joint_log (team_code,stage,step,turn,by_pid) VALUES ($1,$2,$3,$4,$5)', [code, stage, step, turn, pid]);
-      if (turn === 0) await client.query('UPDATE ideagit_c_teams SET sr_turn=1 WHERE team_code=$1', [code]);
+      if (turn === 0 && stage === 'reflect') await client.query('UPDATE ideagit_c_teams SET sr_turn=1 WHERE team_code=$1', [code]);   // reflection: the second person talks next; changed answer: only the owner talks, so the step ends here
       else await advanceStep(client, code, stage, step, t);
       await client.query('COMMIT');
     } catch (e) { await client.query('ROLLBACK').catch(() => {}); throw e; } finally { client.release(); }

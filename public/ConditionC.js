@@ -886,7 +886,7 @@ function renderJoint(st){
   // Who talks first: alternates from idea to idea; for a changed answer the owner of that answer goes first
   const sorted=T.members.map(x=>x.pid).sort(), partner=(T.members.find(x=>x.pid!==me())||{}).pid;
   const first=st==='reflect'?sorted[(step-1)%2]:item.pid, second=sorted.find(p=>p!==first);
-  const turn=T.sr.turn||0, speaker=turn===0?first:second, myTurn=!past&&speaker===me();
+  const turn=T.sr.turn||0, speaker=(st==='chg'||turn===0)?first:second, myTurn=!past&&speaker===me();
   const WAIT='<p class="sr-q-label">Please wait for your turn to talk out loud.</p>';
   let head,body;
   if(st==='reflect'){
@@ -895,14 +895,12 @@ function renderJoint(st){
   }else{
     const mine=item.pid===me(), who=mine?'You':'Partner';
     head=`Idea ${item.i+1} · Reflection on changed answer ${step} of ${T.sr.chg_count}`;
-    const ask=speaker===item.pid
-      ?`Please talk out loud about what led ${mine?'you':'your partner'} to change ${mine?'your':'their'} answer.`
-      :`Please talk out loud about what you think led ${mine?'you':'your partner'} to change ${mine?'your':'their'} answer.`;
+    const ask=`Please talk out loud about what led ${mine?'you':'your partner'} to change ${mine?'your':'their'} answer.`;   // only the person whose answer changed talks
     body=`<div class="c-who">Whose answer: <strong>${who}</strong></div>
           <p class="sr-q-label">${esc(item.q.text)}</p>
           ${item.q.k==='own_partner'?`<p class="c-small">(${mine?'You answered this question about your partner.':'Your partner answered this question about you.'})</p>`:''}
           <p style="font-size:0.95rem">${mine?'Your':'Your partner’s'} response shifted from “${esc(item.old)}” to “${esc(item.nw)}”.</p>
-          ${(myTurn||past)?`<p class="sr-q-label">${ask}</p>`:WAIT}`;
+          ${mine?`<p class="sr-q-label">${ask}</p>`:(past?'':'<p class="sr-q-label">Please wait while your partner talks out loud.</p>')}`;
   }
   const talkBtn=myTurn?`<button class="btn btn-primary" id="c-sr-talk" ${CSR.talk&&CSR.talk.stage===st&&CSR.talk.step===step&&CSR.talk.turn===turn?'disabled':''}>I am done talking</button>`:'';
   setTabs(n);
