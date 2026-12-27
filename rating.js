@@ -227,6 +227,13 @@ function register(app, { adminAuth, needDb, wrap }) {
   app.post('/api/admin/rater-users/delete', adminAuth, needDb, wrap(async (req, res) => {
     await DB.query('DELETE FROM ideagit_rater_users WHERE username = $1', [String((req.body || {}).username || '')]); res.json({ ok: true });
   }));
+  // deletes every rating of one rater (both rounds); the login stays. Once nobody has round-1 ratings any more, the 20% can be redrawn.
+  app.post('/api/admin/rater-data/delete', adminAuth, needDb, wrap(async (req, res) => {
+    const name = String((req.body || {}).username || ''); if (!name) return res.status(400).json({ error: 'username is required.' });
+    const n = (await DB.query('DELETE FROM ideagit_ratings WHERE rater = $1', [name])).rowCount;
+    if (!(await accounts()).includes(name)) await DB.query('DELETE FROM ideagit_raters WHERE name = $1', [name]);   // an old name without a login disappears from the lists too
+    invalidate(); res.json({ ok: true, deleted: n, sampleLocked: await sampleLocked() });
+  }));
   app.post('/api/admin/rating-config', adminAuth, needDb, wrap(async (req, res) => {
     const b = req.body || {};
     if ('activeRaters' in b) { if (!Array.isArray(b.activeRaters) || b.activeRaters.some(x => typeof x !== 'string')) return res.status(400).json({ error: 'activeRaters must be a list.' }); await DB.setCfg('activeRaters', b.activeRaters); }

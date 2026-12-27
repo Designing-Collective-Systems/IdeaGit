@@ -190,7 +190,8 @@ async function saveSelfReports(participantId, condition, round, reports) {
 // Read-only helpers for the /view page: which (condition, participant) pairs exist, and one participant's nodes.
 async function listParticipants() {
   const r = await pool.query(
-    `SELECT study_condition AS condition, participant_id, COUNT(*)::int AS n
+    `SELECT study_condition AS condition, participant_id, COUNT(*)::int AS n,
+            COUNT(*) FILTER (WHERE is_finalized AND NOT COALESCE(extras, '[]'::jsonb) @> '[{"type":"discarded"}]'::jsonb)::int AS finalized
        FROM ideagit_nodes GROUP BY study_condition, participant_id ORDER BY study_condition, participant_id`);
   return r.rows;
 }

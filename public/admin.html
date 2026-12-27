@@ -43,7 +43,7 @@ th,td{padding:7px 12px;text-align:left;border-bottom:1px solid var(--border)}th{
     <div id="raters" style="display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:6px">Loading raters…</div>
     <div style="margin-top:6px"><a href="#" onclick="allRaters(true);return false">Select all</a> · <a href="#" onclick="allRaters(false);return false">Select none</a></div></div>
   <div class="row"><b>What the first 20% means</b> <span class="msg">(updates after “Save selection”)</span><div id="sample"></div>
-    <div style="margin-top:6px"><button class="btn btn-outline" id="redraw" onclick="redraw()">Draw a new random 20%</button> <a class="btn btn-outline" href="/admin/differences" target="_blank">Differences between the raters (first 20%)</a></div></div>
+    <div style="margin-top:6px"><button class="btn btn-outline" id="redraw" onclick="redraw()">Draw a new random 20%</button> <a class="btn btn-outline" href="/admin/differences" target="_blank">Differences between the raters (first 20%)</a></div><div class="msg" id="redrawmsg"></div></div>
   <div class="row"><label style="display:flex;gap:8px;align-items:center;cursor:pointer;font-weight:600"><input type="checkbox" id="r2" onchange="saveRound2()"> Round 2: let raters rate all the ideas (no 20% limit)</label>
     <div class="msg" id="r2msg"></div></div>
   <div class="row"><b>Progress of the counted raters</b> <span id="progtitle" class="msg"></span><div id="prog"></div>
@@ -63,11 +63,11 @@ async function load(){
   const r=await fetch('/api/admin/participants'); if(!r.ok){ document.getElementById('tbl').innerHTML='<tr><td>Could not load: '+esc((await r.json().catch(()=>({}))).error||r.status)+'</td></tr>'; return; }
   const {participants,selected}=await r.json(), sel=new Set(selected);
   ROWS=participants.map(p=>({...p,cat:Measures.condCat(p.condition)}));
-  let h='<tr><th style="width:40px"></th><th>Participant</th><th>Condition</th><th>Nodes</th><th></th></tr>';
+  let h='<tr><th style="width:40px"></th><th>Participant</th><th>Condition</th><th>Finalized ideas</th><th></th></tr>';
   ['ai-only','idea-tree','other'].forEach(c=>{
     const rs=ROWS.filter(x=>x.cat===c).sort((a,b)=>a.participant_id.localeCompare(b.participant_id,undefined,{numeric:true})); if(!rs.length) return;
     h+=`<tr class="grp"><td><input type="checkbox" onchange="all_('${c}',this.checked)"></td><td colspan="4">${LBL[c]} (${rs.length})</td></tr>`;
-    rs.forEach(x=>{ h+=`<tr><td><input type="checkbox" class="pc" data-cat="${c}" value="${esc(x.participant_id)}" ${sel.has(x.participant_id)?'checked':''}></td><td>${esc(x.participant_id)}</td><td>${esc(x.condition||'—')}</td><td>${x.n}</td><td><button class="btn btn-sm" style="background:#c0524b;color:#fff" onclick="del_(this.dataset.p,${x.n})" data-p="${esc(x.participant_id)}">Delete</button></td></tr>`; });
+    rs.forEach(x=>{ h+=`<tr><td><input type="checkbox" class="pc" data-cat="${c}" value="${esc(x.participant_id)}" ${sel.has(x.participant_id)?'checked':''}></td><td>${esc(x.participant_id)}</td><td>${esc(x.condition||'—')}</td><td>${x.finalized}</td><td><button class="btn btn-sm" style="background:#c0524b;color:#fff" onclick="del_(this.dataset.p,${x.n})" data-p="${esc(x.participant_id)}">Delete</button></td></tr>`; });
   });
   document.getElementById('tbl').innerHTML=h;
 }
@@ -103,10 +103,10 @@ async function loadRating(){
   document.getElementById('ctbl').innerHTML='<tr><th style="width:40px"><input type="checkbox" onchange="document.querySelectorAll(\'.tc\').forEach(b=>b.checked=this.checked)"></th><th>Team</th><th>Participants</th><th>Stage</th><th>Finalized ideas</th></tr>'
     +(CFG.teams.length?CFG.teams.map(t=>`<tr><td><input type="checkbox" class="tc" value="${esc(t.team_code)}" ${sel.has(t.team_code)?'checked':''}></td><td>${esc(t.team_code)}</td><td>${esc(t.pids||'')}</td><td>${esc(t.phase)}</td><td>${t.finalized}</td></tr>`).join(''):'<tr><td colspan="5">No Condition C teams yet.</td></tr>');
   // accounts
-  document.getElementById('users').innerHTML=CFG.users.length?'<table><tr><th>Username</th><th>Ratings: first 20%</th><th>Ratings: round 2</th><th></th></tr>'+CFG.users.map(u=>`<tr><td>${esc(u.username)}</td><td>${u.n_calibration}</td><td>${u.n_main}</td><td><button class="btn btn-sm" style="background:#c0524b;color:#fff" data-u="${esc(u.username)}" onclick="delUser(this.dataset.u)">Delete login</button></td></tr>`).join('')+'</table>':'No rater accounts yet. Create one below.';
+  document.getElementById('users').innerHTML=CFG.users.length?'<table><tr><th>Username</th><th>Ratings: first 20%</th><th>Ratings: round 2</th><th></th></tr>'+CFG.users.map(u=>`<tr><td>${esc(u.username)}</td><td>${u.n_calibration}</td><td>${u.n_main}</td><td style="white-space:nowrap"><button class="btn btn-sm" style="background:#c0524b;color:#fff" data-u="${esc(u.username)}" data-n="${u.n_calibration+u.n_main}" onclick="delData(this.dataset.u,this.dataset.n)">Delete data</button> <button class="btn btn-sm" style="background:#c0524b;color:#fff" data-u="${esc(u.username)}" onclick="delUser(this.dataset.u)">Delete login</button></td></tr>`).join('')+'</table>':'No rater accounts yet. Create one below.';
   // counted raters
   const act=new Set(CFG.active), names=[...CFG.users.map(u=>({n:u.username,c:u.n_calibration+u.n_main,acc:true})),...CFG.legacy.map(u=>({n:u.rater,c:u.n,acc:false}))];
-  document.getElementById('raters').innerHTML=names.length?names.map(x=>`<label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" class="rc" value="${esc(x.n)}" ${act.has(x.n)?'checked':''} onchange="saveRaters()"> ${esc(x.n)} <span class="msg">(${x.c} ratings${x.acc?'':', old rating without a login'})</span></label>`).join(''):'<span class="msg">No raters yet.</span>';
+  document.getElementById('raters').innerHTML=names.length?names.map(x=>`<label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" class="rc" value="${esc(x.n)}" ${act.has(x.n)?'checked':''} onchange="saveRaters()"> ${esc(x.n)} <span class="msg">(${x.c} ratings${x.acc?'':', old rating without a login'})</span>${x.acc?'':` <a href="#" data-u="${esc(x.n)}" data-n="${x.c}" onclick="delData(this.dataset.u,this.dataset.n);return false">delete data</a>`}</label>`).join(''):'<span class="msg">No raters yet.</span>';
   window._allRaters=names.map(x=>x.n);
   // sample
   const cell=(a,b)=>`${a} <span class="msg">of ${b}</span>`, T=CFG.total, TY=CFG.types, QN={originality:'Originality',effectiveness:'Effectiveness',final_sig:'Final significance',branch_div:'Branch divergence'};
@@ -120,6 +120,7 @@ async function loadRating(){
     +(CFG.sampleWarning?`<div class="warn" style="margin-top:6px;color:#b45309">${esc(CFG.sampleWarning)}</div>`:'')
     :'<span class="msg">Nothing to sample yet. Select participants / teams and save.</span>';
   document.getElementById('redraw').disabled=CFG.sampleLocked;
+  document.getElementById('redrawmsg').textContent=CFG.sampleLocked?'Locked: raters have already rated the first 20%. Delete the data of every rater who started (Rater accounts above) to draw a new one.':'';
   document.getElementById('r2').checked=CFG.round2Open;
   document.getElementById('r2msg').textContent=CFG.round2Open?'Round 2 is open: raters now see every idea and rate it again from scratch. First-round ratings are kept separately.':'Round 2 is closed: raters only see the first 20% and are told to discuss when they finish.';
   // progress
@@ -142,6 +143,12 @@ async function addUser(){
 async function delUser(u){
   if(!confirm(`Delete the login "${u}"? Their ratings stay in the database; they just cannot sign in any more.`)) return;
   await fetch('/api/admin/rater-users/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u})}); loadRating();
+}
+async function delData(u,n){
+  if(!confirm(`Permanently delete ALL ratings of "${u}" (${n} ratings, first round and round 2)?\n\nThe login stays. This cannot be undone. Download the ratings first if you might need them.`)) return;
+  const t=prompt('To confirm, type the username exactly:'); if(t!==u){ say('Not deleted: the username did not match.'); return; }
+  const r=await fetch('/api/admin/rater-data/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u})}), j=await r.json().catch(()=>({}));
+  say(r.ok?`Deleted ${j.deleted} rating(s) of ${u}.`+(j.sampleLocked?'':' Nobody has rated the first 20% any more, so you can draw a new random 20%.'):(j.error||'Could not delete.')); loadRating();
 }
 async function redraw(){
   if(!confirm('Draw a new random 20% of the finalized ideas of each condition?')) return;
