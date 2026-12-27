@@ -86,9 +86,26 @@ async function drawSample(pool) {
   for (const [k, c] of picks) await DB.query('INSERT INTO ideagit_rating_sample (idea_key, cond) VALUES ($1,$2)', [k, c]);
   return picks.length;
 }
+const sampleLocked = async () => Number((await DB.query(`SELECT count(*)::int AS n FROM ideagit_ratings WHERE phase = 'calibration'`)).rows[0].n) > 0;
+// Until a rater has rated something in round 1, the sample follows the current selection: 20% of the finalized ideas of EACH condition in the pool
+// (ideas that are already sampled stay; ideas are only added or removed when the selection or the number of ideas changed).
+// Once rating has started the sample is frozen.
+async function balanceSample(pool, rows) {
+  const strata = {}; pool.filter(i => i.measure === 'quality').forEach(i => (strata[i.cond] = strata[i.cond] || []).push(i.key));
+  const sets = {}; Object.keys(strata).forEach(c => { sets[c] = new Set(strata[c]); }); const keepBy = {}, drop = [], add = [];
+  rows.forEach(r => { if (sets[r.cond] && sets[r.cond].has(r.idea_key)) (keepBy[r.cond] = keepBy[r.cond] || []).push(r.idea_key); else drop.push(r.idea_key); });
+  Object.keys(strata).forEach(c => {
+    const target = Math.max(1, Math.round(strata[c].length * SAMPLE_SHARE)), cur = shuffle((keepBy[c] || []).slice());
+    cur.slice(target).forEach(k => drop.push(k));
+    const have = new Set(cur.slice(0, target)); shuffle(strata[c].filter(k => !have.has(k))).slice(0, target - have.size).forEach(k => add.push([k, c]));
+  });
+  for (const k of drop) await DB.query('DELETE FROM ideagit_rating_sample WHERE idea_key = $1', [k]);
+  for (const [k, c] of add) await DB.query('INSERT INTO ideagit_rating_sample (idea_key, cond) VALUES ($1,$2) ON CONFLICT (idea_key) DO NOTHING', [k, c]);
+}
 async function getSample(pool) {
-  let rows = (await DB.query('SELECT idea_key FROM ideagit_rating_sample')).rows;
-  if (!rows.length && pool.length) { await drawSample(pool); rows = (await DB.query('SELECT idea_key FROM ideagit_rating_sample')).rows; }
+  const read = async () => (await DB.query('SELECT idea_key, cond FROM ideagit_rating_sample')).rows;
+  let rows = await read();
+  if (pool.length && !(await sampleLocked())) { await balanceSample(pool, rows); rows = await read(); }
   return new Set(rows.map(r => r.idea_key));
 }
 // the questions of the sampled ideas, plus the branch-divergence pairs found in the trees of those ideas
@@ -190,11 +207,14 @@ function register(app, { adminAuth, needDb, wrap }) {
     const have = new Set(users.map(u => u.username));
     const legacy = (await DB.query(`SELECT rater, count(*)::int AS n FROM ideagit_ratings GROUP BY rater ORDER BY rater`)).rows.filter(r => !have.has(r.rater));
     const active = await activeRaters(), raters = await gatingRaters();
-    const strata = {}; pool.filter(i => i.measure === 'quality').forEach(i => { const s = strata[i.cond] = strata[i.cond] || { ideas: 0, sampled: 0 }; s.ideas++; if (sample.has(i.key)) s.sampled++; });
-    const locked = Number((await DB.query(`SELECT count(*)::int AS n FROM ideagit_ratings WHERE phase = 'calibration'`)).rows[0].n) > 0;
+    const locked = await sampleLocked(), T = () => ({ originality: 0, effectiveness: 0, final_sig: 0, branch_div: 0 });
+    const by = {}, types = { all: T(), first: T() }, row = c => (by[c] = by[c] || { cond: c, name: COND_NAME[c] || c, ideasAll: 0, ideasFirst: 0, qAll: 0, qFirst: 0 });
+    pool.forEach(i => { const r = row(i.cond); if (i.measure === 'quality') r.ideasAll++; questionsOf(i).forEach(m => { r.qAll++; types.all[m]++; }); });
+    calib.forEach(i => { const r = row(i.cond); if (i.measure === 'quality') r.ideasFirst++; questionsOf(i).forEach(m => { r.qFirst++; types.first[m]++; }); });
+    const summary = Object.values(by), total = summary.reduce((a, r) => ({ ideasAll: a.ideasAll + r.ideasAll, ideasFirst: a.ideasFirst + r.ideasFirst, qAll: a.qAll + r.qAll, qFirst: a.qFirst + r.qFirst }), { ideasAll: 0, ideasFirst: 0, qAll: 0, qFirst: 0 });
     const phase = r2 ? 'main' : 'calibration', set = r2 ? pool : calib, rows = await DB.getRatings(null, phase);
     const progress = raters.map(r => ({ rater: r, ...progressOf(set, rows.filter(x => x.rater === r)) }));
-    res.json({ users, legacy, active, round2Open: r2, phase, strata: Object.keys(strata).map(c => ({ cond: c, name: COND_NAME[c] || c, ...strata[c] })), sampleLocked: locked,
+    res.json({ users, legacy, active, round2Open: r2, phase, summary, total, types, sampleLocked: locked, sampleWarning: locked && summary.some(r => r.ideasAll > 0 && r.ideasFirst === 0) ? 'Rating has started, so the first 20% no longer follows the selection: some condition has no idea in it.' : '',
       teams: await Teams.listTeamsForRating(), selectedTeams: await DB.getCfg('ratingTeams', []),
       progress, calibrationItems: calib.length, poolItems: pool.length, ratersCounted: raters });
   }));

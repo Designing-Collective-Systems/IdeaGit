@@ -42,7 +42,7 @@ th,td{padding:7px 12px;text-align:left;border-bottom:1px solid var(--border)}th{
   <div class="row"><b>Raters counted</b> <span class="msg">(rating progress, the differences page, the ratings CSV and the Dashboard use only the ticked raters)</span>
     <div id="raters" style="display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:6px">Loading raters…</div>
     <div style="margin-top:6px"><a href="#" onclick="allRaters(true);return false">Select all</a> · <a href="#" onclick="allRaters(false);return false">Select none</a></div></div>
-  <div class="row"><b>First 20% sample</b> <span id="sample" class="msg"></span>
+  <div class="row"><b>What the first 20% means</b> <span class="msg">(updates after “Save selection”)</span><div id="sample"></div>
     <div style="margin-top:6px"><button class="btn btn-outline" id="redraw" onclick="redraw()">Draw a new random 20%</button> <a class="btn btn-outline" href="/admin/differences" target="_blank">Differences between the raters (first 20%)</a></div></div>
   <div class="row"><label style="display:flex;gap:8px;align-items:center;cursor:pointer;font-weight:600"><input type="checkbox" id="r2" onchange="saveRound2()"> Round 2: let raters rate all the ideas (no 20% limit)</label>
     <div class="msg" id="r2msg"></div></div>
@@ -109,8 +109,16 @@ async function loadRating(){
   document.getElementById('raters').innerHTML=names.length?names.map(x=>`<label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" class="rc" value="${esc(x.n)}" ${act.has(x.n)?'checked':''} onchange="saveRaters()"> ${esc(x.n)} <span class="msg">(${x.c} ratings${x.acc?'':', old rating without a login'})</span></label>`).join(''):'<span class="msg">No raters yet.</span>';
   window._allRaters=names.map(x=>x.n);
   // sample
-  const tot=CFG.strata.reduce((a,x)=>a+x.sampled,0);
-  document.getElementById('sample').textContent=CFG.strata.length?'· '+CFG.strata.map(x=>`${x.name}: ${x.sampled} of ${x.ideas} ideas`).join(' · ')+``+(CFG.sampleLocked?' · locked (rating has started)':''):'· nothing to sample yet (select participants / teams and save).';
+  const cell=(a,b)=>`${a} <span class="msg">of ${b}</span>`, T=CFG.total, TY=CFG.types, QN={originality:'Originality',effectiveness:'Effectiveness',final_sig:'Final significance',branch_div:'Branch divergence'};
+  document.getElementById('sample').innerHTML=CFG.summary.length?
+    '<table><tr><th>Condition</th><th>Ideas in the first 20%</th><th>Questions in the first 20%</th><th>All ideas selected</th><th>All questions selected</th></tr>'
+    +CFG.summary.map(r=>`<tr><td>${esc(r.name)}</td><td>${cell(r.ideasFirst,r.ideasAll)}</td><td>${r.qFirst}</td><td>${r.ideasAll}</td><td>${r.qAll}</td></tr>`).join('')
+    +`<tr style="font-weight:700"><td>Total</td><td>${cell(T.ideasFirst,T.ideasAll)}</td><td>${T.qFirst}</td><td>${T.ideasAll}</td><td>${T.qAll}</td></tr></table>`
+    +`<div class="msg" style="margin-top:4px">Questions by type (first 20% / all selected): ${Object.keys(QN).map(m=>`${QN[m]} ${TY.first[m]} / ${TY.all[m]}`).join(' · ')}.</div>`
+    +`<div class="msg">Ideas = finalized ideas. The first 20% = 20% of the finalized ideas of each condition (at least 1), with their questions and the branch-divergence pairs in their trees. `
+    +(CFG.sampleLocked?'It is now locked because rating has started.':'It follows your selection until a rater starts rating.')+'</div>'
+    +(CFG.sampleWarning?`<div class="warn" style="margin-top:6px;color:#b45309">${esc(CFG.sampleWarning)}</div>`:'')
+    :'<span class="msg">Nothing to sample yet. Select participants / teams and save.</span>';
   document.getElementById('redraw').disabled=CFG.sampleLocked;
   document.getElementById('r2').checked=CFG.round2Open;
   document.getElementById('r2msg').textContent=CFG.round2Open?'Round 2 is open: raters now see every idea and rate it again from scratch. First-round ratings are kept separately.':'Round 2 is closed: raters only see the first 20% and are told to discuss when they finish.';

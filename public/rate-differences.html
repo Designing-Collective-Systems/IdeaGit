@@ -12,6 +12,7 @@ h1{font-size:1.4rem;margin:0}h2{font-size:1.05rem;margin:0 0 8px}.top{display:fl
 .cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
 table{width:100%;border-collapse:collapse;margin-top:6px}th,td{padding:6px 10px;text-align:left;border-bottom:1px solid var(--border);vertical-align:top}th{background:var(--surface2);font-size:.85rem}
 .st{font-size:.75rem;font-weight:700;color:var(--blue)}
+.num{display:inline-block;min-width:34px;text-align:center;padding:2px 8px;margin-right:6px;border-radius:12px;background:#1f2937;color:#fff;font-weight:700;font-size:.85rem}
 .ans{display:inline-block;padding:2px 9px;border-radius:12px;background:var(--blue-lt);border:1px solid var(--blue);font-weight:600}
 .warn{background:#fff7e0;border:1px solid #e8c25a;border-radius:var(--r);padding:8px 12px;margin-bottom:12px}
 </style></head><body><div class="wrap" id="app"></div>
@@ -45,8 +46,8 @@ async function load(){
   h+=`<div class="card"><h2>Agreement</h2><table><tr><th>Question</th><th>Compared</th><th>Same answer</th><th>Different</th><th>% same</th></tr>`
     +(j.summary.length?j.summary.map(s=>`<tr><td>${QNAME[s.measure]}</td><td>${s.compared}</td><td>${s.same}</td><td>${s.compared-s.same}</td><td>${Math.round(100*s.same/s.compared)}%</td></tr>`).join(''):'<tr><td colspan="5">Nothing to compare yet.</td></tr>')+`</table></div>`;
   h+=`<div class="card"><h2>Questions answered differently (${j.differing.length})</h2>`+(j.differing.length?'':'<p class="prog">None — the raters gave the same answer to every question.</p>')+'</div>';
-  j.differing.forEach(d=>{
-    h+=`<div class="card"><span class="st">${QNAME[d.question]}</span>${content(d)}
+  j.differing.forEach((d,n)=>{
+    h+=`<div class="card"><span class="num">#${n+1}</span> <span class="st">${QNAME[d.question]}</span>${content(d)}
       <table><tr>${j.raters.map(r=>`<th>${esc(r)}</th>`).join('')}</tr><tr>${j.raters.map(r=>`<td>${ans(d.question,d.answers[r])}</td>`).join('')}</tr></table></div>`;
   });
   app.innerHTML=h;
