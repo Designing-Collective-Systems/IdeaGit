@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>IdeaForest Rating — differences</title><link rel="stylesheet" href="/styles.css"/>
+<style>
+html,body{height:auto;overflow:auto}
+body{background:var(--bg);margin:0}.wrap{max-width:1000px;margin:0 auto;padding:24px 20px}
+.card{background:#fff;border:1px solid var(--border);border-radius:var(--r);padding:18px 20px;margin-bottom:14px}
+h1{font-size:1.4rem;margin:0}h2{font-size:1.05rem;margin:0 0 8px}.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:10px;flex-wrap:wrap}
+.prog{color:var(--text3);font-size:.9rem}
+.txt{white-space:pre-wrap;overflow-wrap:anywhere;font-size:1rem;line-height:1.5;background:var(--surface2);border:1px solid var(--border);border-radius:var(--r);padding:10px 12px}
+.lbl{font-size:.78rem;text-transform:uppercase;letter-spacing:.05em;color:var(--text3);margin:10px 0 4px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+table{width:100%;border-collapse:collapse;margin-top:6px}th,td{padding:6px 10px;text-align:left;border-bottom:1px solid var(--border);vertical-align:top}th{background:var(--surface2);font-size:.85rem}
+.st{font-size:.75rem;font-weight:700;color:var(--blue)}
+.ans{display:inline-block;padding:2px 9px;border-radius:12px;background:var(--blue-lt);border:1px solid var(--blue);font-weight:600}
+.warn{background:#fff7e0;border:1px solid #e8c25a;border-radius:var(--r);padding:8px 12px;margin-bottom:12px}
+</style></head><body><div class="wrap" id="app"></div>
+<script>
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const ADMIN=location.pathname.startsWith('/admin');
+const ORIG=['Common, mundane, boring','Interesting','Unusual, interesting; shows some imagination','Not expressed before (rare, unusual) and ingenious, imaginative or surprising; may be humorous'];
+const EFF=['Solves an unrelated problem','Unreasonable or unlikely to solve the problem','Reasonable and will contribute to the solution (partial solution)','Reasonable and will solve the stated problem'];
+const QNAME={originality:'Originality',effectiveness:'Effectiveness',branch_div:'Branch divergence',final_sig:'Final significance'};
+const app=document.getElementById('app');
+const ans=(q,v)=>{ if(q==='originality') return `<span class="ans">${esc(v)}</span> ${esc(ORIG[v-1]||'')}`; if(q==='effectiveness') return `<span class="ans">${esc(v)}</span> ${esc(EFF[v-1]||'')}`; return `<span class="ans">${esc(v[0].toUpperCase()+v.slice(1))}</span>`; };
+function content(d){
+  if(d.question==='originality'||d.question==='effectiveness') return `<div class="lbl">Idea</div><div class="txt">${esc(d.text)}</div>`;
+  if(d.question==='branch_div') return `<div class="cols"><div><div class="lbl">Version A</div><div class="txt">${esc(d.a)}</div></div><div><div class="lbl">Version B</div><div class="txt">${esc(d.b)}</div></div></div>`;
+  return `<div class="cols"><div><div class="lbl">Original idea</div><div class="txt">${esc(d.root)}</div></div><div><div class="lbl">Finalized idea</div><div class="txt">${esc(d.final)}</div></div></div>`;
+}
+async function load(){
+  let token=''; try{ token=(JSON.parse(sessionStorage.getItem('ideaforest_rater')||'null')||{}).token||''; }catch(e){}
+  if(!ADMIN&&!token){ app.innerHTML='<div class="card" style="max-width:520px;margin:60px auto"><h1>Sign in first</h1><p class="prog">Open the <a href="/rate">rating page</a>, sign in, and come back here from the message that appears when you finish the first round.</p></div>'; return; }
+  const r=await fetch(ADMIN?'/api/admin/differences':'/api/rate/differences',{headers:{'x-rater-token':token}}), j=await r.json().catch(()=>({}));
+  if(!r.ok){ app.innerHTML=`<div class="card" style="max-width:520px;margin:60px auto"><h1>Not available</h1><p class="prog">${esc(j.error||'Error')} <a href="/rate">Go to the rating page</a>.</p></div>`; return; }
+  const top=`<div class="top"><h1>Where the raters differed — first 20%</h1><div class="prog">${ADMIN?'<a href="/admin">Admin</a>':'<a href="/rate">Back to rating</a>'}</div></div>`;
+  if(j.hidden){
+    let me=''; try{ me=(JSON.parse(sessionStorage.getItem('ideaforest_rater')||'null')||{}).name||''; }catch(e){}
+    const msg=!j.finished.includes(me)?'Finish rating the first round first. The comparison appears once both raters are done.':`Waiting for ${j.waiting.map(esc).join(', ')} to finish the first round.`;
+    app.innerHTML=top+`<div class="card"><p class="prog" style="font-size:1.05rem;color:var(--text)">${msg}</p></div>`; return;
+  }
+  let h=top;
+  if(j.raters.length<2) h+=`<div class="warn">Fewer than two raters are selected on the admin page, so there is nothing to compare.</div>`;
+  if(!j.complete) h+=`<div class="warn">Not everyone has finished the first round yet (${j.waiting.map(esc).join(', ')} still rating). Only questions answered by all raters are compared.</div>`;
+  h+=`<div class="card"><h2>Agreement</h2><table><tr><th>Question</th><th>Compared</th><th>Same answer</th><th>Different</th><th>% same</th></tr>`
+    +(j.summary.length?j.summary.map(s=>`<tr><td>${QNAME[s.measure]}</td><td>${s.compared}</td><td>${s.same}</td><td>${s.compared-s.same}</td><td>${Math.round(100*s.same/s.compared)}%</td></tr>`).join(''):'<tr><td colspan="5">Nothing to compare yet.</td></tr>')+`</table></div>`;
+  h+=`<div class="card"><h2>Questions answered differently (${j.differing.length})</h2>`+(j.differing.length?'':'<p class="prog">None — the raters gave the same answer to every question.</p>')+'</div>';
+  j.differing.forEach(d=>{
+    h+=`<div class="card"><span class="st">${QNAME[d.question]}</span>${content(d)}
+      <table><tr>${j.raters.map(r=>`<th>${esc(r)}</th>`).join('')}</tr><tr>${j.raters.map(r=>`<td>${ans(d.question,d.answers[r])}</td>`).join('')}</tr></table></div>`;
+  });
+  app.innerHTML=h;
+}
+load();
+</script></body></html>

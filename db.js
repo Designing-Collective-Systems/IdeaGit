@@ -73,6 +73,22 @@ const CREATE_ADMIN_SQL = `
     kind TEXT NOT NULL, item_key TEXT NOT NULL, distance DOUBLE PRECISION NOT NULL, PRIMARY KEY (kind, item_key));
 `;
 
+// Rating accounts, the random 20% sample, and the round (phase) of each rating
+const CREATE_RATING_SQL = `
+  CREATE TABLE IF NOT EXISTS ideagit_rater_users (
+    username TEXT PRIMARY KEY, salt TEXT NOT NULL, hash TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+  CREATE TABLE IF NOT EXISTS ideagit_rating_sample (
+    idea_key TEXT PRIMARY KEY, cond TEXT NOT NULL, drawn_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
+  ALTER TABLE ideagit_ratings ADD COLUMN IF NOT EXISTS phase TEXT NOT NULL DEFAULT 'main';   -- 'calibration' = first 20%, 'main' = all ideas
+  DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+                    WHERE i.indrelid = 'ideagit_ratings'::regclass AND i.indisprimary AND a.attname = 'phase') THEN
+      ALTER TABLE ideagit_ratings DROP CONSTRAINT ideagit_ratings_pkey;
+      ALTER TABLE ideagit_ratings ADD PRIMARY KEY (rater, measure, item_key, phase);
+    END IF;
+  END $$;
+`;
+
 const UPSERT_SQL = `
   INSERT INTO ideagit_nodes (
     participant_id, node_id, study_condition, group_id, parent_id, type, tag,
@@ -115,6 +131,7 @@ async function initDb() {
   await pool.query('ALTER TABLE ideagit_nodes ADD COLUMN IF NOT EXISTS influenced_by JSONB');   // other ideas that influenced a finalized idea
   await pool.query(CREATE_SR_SQL);
   await pool.query(CREATE_ADMIN_SQL);
+  await pool.query(CREATE_RATING_SQL);
   console.log('Postgres ready (table ideagit_nodes).');
 }
 
@@ -259,15 +276,25 @@ async function listRaters() { return (await pool.query('SELECT name FROM ideagit
 async function touchRater(name) {
   await pool.query(`INSERT INTO ideagit_raters (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET last_active = NOW()`, [name]);
 }
-async function getRatings(rater) {
-  return (await pool.query(rater ? 'SELECT rater, measure, item_key, value FROM ideagit_ratings WHERE rater = $1' : 'SELECT rater, measure, item_key, value FROM ideagit_ratings',
-    rater ? [rater] : [])).rows;
+async function getRatings(rater, phase) {
+  const w = [], p = [];
+  if (rater) { p.push(rater); w.push('rater = $' + p.length); }
+  if (phase) { p.push(phase); w.push('phase = $' + p.length); }
+  return (await pool.query('SELECT rater, measure, item_key, value, phase FROM ideagit_ratings' + (w.length ? ' WHERE ' + w.join(' AND ') : ''), p)).rows;
 }
-async function saveRating(rater, measure, key, value) {
-  await pool.query(`INSERT INTO ideagit_ratings (rater, measure, item_key, value) VALUES ($1,$2,$3,$4)
-    ON CONFLICT (rater, measure, item_key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [rater, measure, key, value]);
+async function saveRating(rater, measure, key, value, phase) {
+  await pool.query(`INSERT INTO ideagit_ratings (rater, measure, item_key, value, phase) VALUES ($1,$2,$3,$4,$5)
+    ON CONFLICT (rater, measure, item_key, phase) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, [rater, measure, key, value, phase || 'main']);
   await touchRater(rater);
 }
+// generic switches for the rating process (active raters, round 2 on/off, ticked Condition C teams)
+async function getCfg(key, def) {
+  const r = await pool.query('SELECT value FROM ideagit_settings WHERE key = $1', [key]); return r.rows.length ? r.rows[0].value : def;
+}
+async function setCfg(key, value) {
+  await pool.query('INSERT INTO ideagit_settings (key, value) VALUES ($1,$2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [key, JSON.stringify(value)]);
+}
+const query = (text, params) => pool.query(text, params);
 async function getDistances() { return (await pool.query('SELECT kind, item_key, distance FROM ideagit_distances')).rows; }
 async function saveDistances(rows) {
   const c = await pool.connect();
@@ -277,4 +304,4 @@ async function saveDistances(rows) {
     await c.query('COMMIT'); } catch (e) { await c.query('ROLLBACK'); throw e; } finally { c.release(); }
 }
 
-module.exports = { deleteParticipants, saveLanding, getLandingFor, getSettings, setSettings, SETTING_DEFAULTS, getSelection, setSelection, getNodesFor, getSelfReportsFor, listRaters, touchRater, getRatings, saveRating, getDistances, saveDistances, getSelfReports, initDb, saveNodes, saveSelfReports, dbConfigured, listParticipants, getParticipantNodes };
+module.exports = { query, getCfg, setCfg, deleteParticipants, saveLanding, getLandingFor, getSettings, setSettings, SETTING_DEFAULTS, getSelection, setSelection, getNodesFor, getSelfReportsFor, listRaters, touchRater, getRatings, saveRating, getDistances, saveDistances, getSelfReports, initDb, saveNodes, saveSelfReports, dbConfigured, listParticipants, getParticipantNodes };

@@ -31,14 +31,14 @@
   function items(pid, T) {
     const k = id => pid + '|' + id, out = { quality: [], branch: [], final: [] };
     T.nodes.filter(n => n.fin).forEach(n => {
-      out.quality.push({ key: k(n.id), text: n.body });
-      const p = T.path(n); if (p.length > 1) out.final.push({ key: k(n.id), root: p[0].body, final: n.body });
+      out.quality.push({ key: k(n.id), text: n.body, tree: pid + '|' + n.groupId });
+      const p = T.path(n); if (p.length > 1) out.final.push({ key: k(n.id), root: p[0].body, final: n.body, tree: pid + '|' + n.groupId });
     });
     T.nodes.forEach(n => {
       if (!T.finGroups.has(n.groupId)) return;
       const c = T.kids[n.id];   // every pair of children of the same parent is rated / measured
       if (c && c.length >= 2) for (let i = 0; i < c.length; i++) for (let j = i + 1; j < c.length; j++)
-        out.branch.push({ key: pid + '|' + c[i].id + '|' + c[j].id, a: c[i].body, b: c[j].body });
+        out.branch.push({ key: pid + '|' + c[i].id + '|' + c[j].id, a: c[i].body, b: c[j].body, tree: pid + '|' + n.groupId });
     });
     return out;
   }
@@ -149,18 +149,23 @@
   }
 
   // Ratings: one row per rater x item. For pairs (branch divergence) node_id / node_id_b are the two child versions.
-  function ratingsCsv(data) {
-    const sel = new Set(data.selected), cond = {};
+  // scope 'ab' (default) = Conditions A and B, exactly the columns of the original file.
+  // scope 'c'  = Condition C: same columns plus team_code at the end (participant_id is empty; keys are "C:<team>|<node>").
+  function ratingsCsv(data, scope) {
+    const wantC = scope === 'c', sel = new Set(data.selected), selC = new Set(data.selectedTeams || []), cond = {};
     data.nodes.forEach(r => { cond[r.participant_id] = r.study_condition; });
     const D = {}; data.distances.forEach(x => { D[x.kind + '|' + x.item_key] = x.distance; });
     const kind = { final_sig: 'final', branch_div: 'branch' };
     const score = (m, v) => (m === 'originality' || m === 'effectiveness') ? Number(v) : v === 'yes' ? 1 : v === 'maybe' ? 0.5 : 0;
-    const out = [['rater', 'measure', 'participant_id', 'condition', 'condition_group', 'node_id', 'node_id_b', 'rating', 'score', 'calculated_cosine_distance'].join(',')];
+    const head = ['rater', 'measure', 'participant_id', 'condition', 'condition_group', 'node_id', 'node_id_b', 'rating', 'score', 'calculated_cosine_distance']; if (wantC) head.push('team_code');
+    const out = [head.join(',')];
     data.ratings.filter(r => r.measure !== 'edit_sig').sort((a, b) => a.rater.localeCompare(b.rater) || a.measure.localeCompare(b.measure) || a.item_key.localeCompare(b.item_key)).forEach(r => {
-      const parts = r.item_key.split('|'), pid = parts[0]; if (!sel.has(pid)) return;
-      const cat = { 'ai-only': 'AI-only', 'idea-tree': 'IdeaTree', other: 'Other' }[condCat(cond[pid])];
+      const parts = r.item_key.split('|'), pid = parts[0], isC = pid.startsWith('C:');
+      if (isC !== wantC || (isC ? !selC.has(pid.slice(2)) : !sel.has(pid))) return;
+      const cat = isC ? 'ConditionC' : { 'ai-only': 'AI-only', 'idea-tree': 'IdeaTree', other: 'Other' }[condCat(cond[pid])];
       const d = kind[r.measure] ? D[kind[r.measure] + '|' + r.item_key] : '';
-      out.push([r.rater, r.measure, pid, cond[pid], cat, parts[1], parts[2] || '', r.value, score(r.measure, r.value), d == null ? '' : d].map(cell).join(','));
+      const row = [r.rater, r.measure, isC ? '' : pid, isC ? 'ConditionC' : cond[pid], cat, parts[1], parts[2] || '', r.value, score(r.measure, r.value), d == null ? '' : d]; if (wantC) row.push(pid.slice(2));
+      out.push(row.map(cell).join(','));
     });
     return out.join('\n');
   }

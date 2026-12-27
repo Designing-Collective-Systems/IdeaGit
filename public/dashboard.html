@@ -15,7 +15,7 @@ h2{font-size:1.05rem;margin:0 0 8px}.idea{white-space:normal!important;max-width
   <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><select id="view" class="field-input" style="width:auto" onchange="render()"></select>
   <a class="btn btn-outline" href="/admin">Admin</a></div></div>
 <div id="out">Loading…</div>
-<p class="note">Only participants selected on the Admin page are included. Rated measures appear as “—” until raters have rated those items.</p>
+<p class="note">Only participants selected on the Admin page are included. Rated measures use the raters counted on the Admin page (round 2 ratings) and appear as “—” until those raters have rated the items.</p>
 </div>
 <script src="measures.js"></script>
 <script>
@@ -44,7 +44,6 @@ let P={},DATA=null;     // P[pid] = {cat, m, ideas}
 async function load(){
   const r=await fetch('/api/admin/data'); if(!r.ok){ document.getElementById('out').textContent='Could not load data: '+((await r.json().catch(()=>({}))).error||r.status); return; }
   DATA=await r.json();
-  { let ex=[]; try{ ex=JSON.parse(localStorage.getItem('ideaforest_excluded_raters')||'[]'); }catch(e){} if(ex.length) DATA.ratings=DATA.ratings.filter(x=>!ex.includes(x.rater)); }   // raters unticked on the Admin page
   const R={}, D={};
   DATA.ratings.forEach(x=>{ ((R[x.measure]=R[x.measure]||{})[x.item_key]=(R[x.measure][x.item_key]||[])).push(x.value); });
   DATA.distances.forEach(x=>{ D[x.kind+'|'+x.item_key]=x.distance; });

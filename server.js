@@ -7,9 +7,10 @@
 const express = require('express');
 const path    = require('path');
 const { initDb, saveNodes, saveSelfReports, dbConfigured, listParticipants, getParticipantNodes, getSelfReports,
-        deleteParticipants, saveLanding, getLandingFor, getSettings, setSettings, SETTING_DEFAULTS, getSelection, setSelection, getNodesFor, getSelfReportsFor, listRaters, touchRater, getRatings, saveRating, getDistances, saveDistances } = require('./db');
+        deleteParticipants, saveLanding, getCfg, getLandingFor, getSettings, setSettings, SETTING_DEFAULTS, getSelection, setSelection, getNodesFor, getSelfReportsFor, listRaters, touchRater, getRatings, saveRating, getDistances, saveDistances } = require('./db');
 const Measures = require('./public/measures.js');
-const Teams = require('./teams');   // Condition C (team ideation): its own routes + tables
+const Teams = require('./teams');
+const Rating = require('./rating');   // rater accounts, 20% first round, differences page   // Condition C (team ideation): its own routes + tables
 
 const app  = express();
 const PORT = process.env.PORT || 3000;
@@ -150,7 +151,7 @@ app.get('/api/view/selfreports', viewAuth, async (req, res) => {
 });
 
 // ── Admin (select participants, dashboard) and raters ─────────────────────────
-// Admin pages are protected with ADMIN_PASSWORD (falls back to VIEW_PASSWORD). Raters need no password: they only type a name.
+// Admin pages are protected with ADMIN_PASSWORD (falls back to VIEW_PASSWORD). Raters sign in with the username and password the admin creates (rating.js).
 function adminAuth(req, res, next) {
   const pw = process.env.ADMIN_PASSWORD || process.env.VIEW_PASSWORD;
   if (!pw) return next();
@@ -186,9 +187,11 @@ app.post('/api/admin/delete-participants', adminAuth, needDb, wrap(async (req, r
   if (!Array.isArray(p) || !p.length || p.length > 200 || p.some(x => typeof x !== 'string' || !x)) return res.status(400).json({ error: 'participant_ids must be a non-empty list of strings.' });
   res.json({ ok: true, deleted_nodes: await deleteParticipants(p) });
 }));
+// ratings: only the raters ticked on the admin page, and one round: ?phase=main (default, all ideas) or ?phase=calibration (first 20%)
 app.get('/api/admin/data', adminAuth, needDb, wrap(async (req, res) => {
-  const selected = await getSelection();
-  res.json({ selected, nodes: await getNodesFor(selected), selfreports: await getSelfReportsFor(selected), landing: await getLandingFor(selected), ratings: await getRatings(), distances: await getDistances() });
+  const selected = await getSelection(), phase = req.query.phase === 'calibration' ? 'calibration' : 'main', active = await Rating.activeRaters();
+  res.json({ selected, selectedTeams: await getCfg('ratingTeams', []), activeRaters: active, nodes: await getNodesFor(selected), selfreports: await getSelfReportsFor(selected), landing: await getLandingFor(selected),
+    ratings: (await getRatings(null, phase)).filter(r => active.includes(r.rater)), distances: await getDistances() });
 }));
 
 // Semantic distance = cosine distance between sentence embeddings (Sentence-BERT all-MiniLM-L6-v2, runs on the server).
@@ -202,8 +205,10 @@ async function embed(texts) {
 const cosDist = (a, b) => 1 - a.reduce((s, x, i) => s + x * b[i], 0);
 app.post('/api/admin/compute-distances', adminAuth, needDb, wrap(async (req, res) => {
   const selected = await getSelection(), by = groupBy(await getNodesFor(selected), 'participant_id'), jobs = [];
-  for (const pid of Object.keys(by)) {
-    const it = Measures.items(pid, Measures.prep(by[pid]));
+  // Conditions A and B (selected participants) and Condition C (ticked teams; keys "C:<team>|<node>")
+  const byC = groupBy(await Teams.getTeamNodes(await getCfg('ratingTeams', [])), 'participant_id');
+  for (const g of [by, byC]) for (const pid of Object.keys(g)) {
+    const it = Measures.items(pid, Measures.prep(g[pid]));
     it.final.forEach(i => jobs.push({ kind: 'final', key: i.key, texts: [i.root, i.final] }));
     it.branch.forEach(i => jobs.push({ kind: 'branch', key: i.key, texts: [i.a, i.b] }));
   }
@@ -217,43 +222,8 @@ app.post('/api/admin/compute-distances', adminAuth, needDb, wrap(async (req, res
   await saveDistances(rows); res.json({ ok: true, computed: rows.length });
 }));
 
-// Rater side: items come only from the participants the admin selected, with no participant or condition shown.
-const hash = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; };
-app.get('/api/rate/raters', needDb, wrap(async (req, res) => res.json(await listRaters())));
-app.post('/api/rate/login', needDb, wrap(async (req, res) => {
-  const name = String((req.body || {}).name || '').trim().slice(0, 60);
-  if (!name) return res.status(400).json({ error: 'Name is required.' });
-  await touchRater(name); res.json({ name });
-}));
-const crypto = require('crypto');
-const opaque = k => crypto.createHash('sha256').update((process.env.ADMIN_PASSWORD || 'ideaforest') + k).digest('hex').slice(0, 16);
-async function buildAllItems() {
-  const selected = await getSelection(), by = groupBy(await getNodesFor(selected), 'participant_id'), all = [];
-  for (const pid of Object.keys(by)) {
-    const it = Measures.items(pid, Measures.prep(by[pid]));
-    it.quality.forEach(i => all.push({ measure: 'quality', ...i })); it.branch.forEach(i => all.push({ measure: 'branch_div', ...i }));
-    it.final.forEach(i => all.push({ measure: 'final_sig', ...i }));
-  }
-  return all;
-}
-app.get('/api/rate/items', needDb, wrap(async (req, res) => {
-  const rater = String(req.query.rater || '').trim(); if (!rater) return res.status(400).json({ error: 'rater is required.' });
-  const all = await buildAllItems(), stage = ['quality', 'branch_div', 'final_sig'];
-  all.sort((a, b) => stage.indexOf(a.measure) - stage.indexOf(b.measure) || hash(rater + a.key) - hash(rater + b.key));
-  const mine = await getRatings(rater), ratings = {};
-  const idOf = {}; all.forEach(i => { idOf[i.key] = opaque(i.key); });
-  mine.forEach(r => { if (idOf[r.item_key]) ratings[r.measure + '::' + idOf[r.item_key]] = r.value; });
-  // raters only get an opaque id per item: no participant id and no condition
-  res.json({ items: all.map(({ key, ...rest }) => ({ ...rest, id: opaque(key) })), ratings });
-}));
-app.post('/api/rate/save', needDb, wrap(async (req, res) => {
-  const { rater, measure, id, value } = req.body || {};
-  const ok = { originality: ['1', '2', '3', '4'], effectiveness: ['1', '2', '3', '4'], branch_div: ['yes', 'maybe', 'no'], final_sig: ['yes', 'maybe', 'no'] };
-  if (typeof rater !== 'string' || !rater.trim() || typeof id !== 'string' || !ok[measure] || !ok[measure].includes(String(value))) return res.status(400).json({ error: 'Invalid rating.' });
-  const item = (await buildAllItems()).find(i => opaque(i.key) === id);
-  if (!item) return res.status(404).json({ error: 'Unknown item.' });
-  await saveRating(rater.trim().slice(0, 60), measure, item.key, String(value)); res.json({ ok: true });
-}));
+// Rater side (accounts, items, ratings, differences page) and the admin rating controls live in rating.js
+Rating.register(app, { adminAuth, needDb, wrap });
 
 // Fallback — redirect everything else to landing
 app.get('*', (req, res) => {

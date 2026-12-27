@@ -29,29 +29,33 @@ Constraints: Any feature proposed by you should not block the user from using an
 const ORIG=['Common, mundane, boring','Interesting','Unusual, interesting; shows some imagination','Not expressed before (rare, unusual) and ingenious, imaginative or surprising; may be humorous'];
 const EFF=['Solves an unrelated problem (it would not work, even if you could do it)','Unreasonable or unlikely to solve the problem (it probably will not work)','Reasonable and will contribute to the solution of the problem (it helps, but it is only a partial solution)','Reasonable and will solve the stated problem without regard for workability (if you could do it, it would solve the main problem)'];
 const STAGE={quality:'Quality of ideas',branch_div:'Branch divergence',final_sig:'Final significance'};
-let RATER='',ITEMS=[],RT={},I=0,MODE='todo',HIST=[];   // MODE: 'todo' = items still to rate, 'rated' = looking at one already-rated item, 'list' = list of rated items
+let RATER='',TOKEN='',ITEMS=[],RT={},I=0,MODE='todo',HIST=[],PHASE='calibration',CALDONE=false,BOTHDONE=false;   // MODE: 'todo' = items still to rate, 'rated' = looking at one already-rated item, 'list' = list of rated items
 const app=document.getElementById('app');
-async function login(){
-  let names=[]; try{ names=await (await fetch('/api/rate/raters')).json(); }catch(e){}
+async function api(path,opts){
+  opts=opts||{}; opts.headers=Object.assign({'x-rater-token':TOKEN},opts.headers||{});
+  const r=await fetch(path,opts); if(r.status===401&&TOKEN){ sessionStorage.removeItem('ideaforest_rater'); TOKEN=''; RATER=''; login('Your session has ended. Please sign in again.'); throw new Error('signed out'); }
+  return r;
+}
+function login(msg){
   app.innerHTML=`<div class="card" style="max-width:520px;margin:60px auto"><h1>IdeaForest Rating</h1>
-    <p class="prog">Enter your name to start, or pick your name from the list to continue where you left off.</p>
-    ${names.length?`<div class="lbl">Continue as</div><select id="pick" class="field-input"><option value="">Select your name…</option>${names.map(n=>`<option>${esc(n)}</option>`).join('')}</select><div class="lbl">Or new rater</div>`:''}
-    <input id="nm" class="field-input" placeholder="Your name" maxlength="60" autocomplete="off"/>
-    <p id="err" class="field-error" style="display:none"></p>
-    <button class="btn btn-primary" style="margin-top:12px" onclick="start()">Start</button></div>`;
-  const pk=document.getElementById('pick'); if(pk) pk.onchange=()=>{ if(pk.value) document.getElementById('nm').value=''; };
+    <p class="prog">Sign in with the username and password you received from the researcher.</p>
+    <div class="lbl">Username</div><input id="nm" class="field-input" maxlength="60" autocomplete="username" onkeydown="if(event.key==='Enter')document.getElementById('pw').focus()"/>
+    <div class="lbl">Password</div><input id="pw" type="password" class="field-input" autocomplete="current-password" onkeydown="if(event.key==='Enter')start()"/>
+    <p id="err" class="field-error" style="${msg?'':'display:none'}">${esc(msg||'')}</p>
+    <button class="btn btn-primary" style="margin-top:12px" onclick="start()">Sign in</button></div>`;
 }
 async function start(){
-  const pk=document.getElementById('pick'), nm=document.getElementById('nm').value.trim(), name=nm||(pk&&pk.value)||'';
-  const err=document.getElementById('err'); if(!name){ err.textContent='Please enter or pick a name.'; err.style.display='block'; return; }
-  const r=await fetch('/api/rate/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name})});
-  if(!r.ok){ err.textContent='Could not sign in.'; err.style.display='block'; return; }
-  RATER=name; await loadItems();
+  const username=document.getElementById('nm').value.trim(), password=document.getElementById('pw').value, err=document.getElementById('err');
+  if(!username||!password){ err.textContent='Please enter your username and password.'; err.style.display='block'; return; }
+  const r=await fetch('/api/rate/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password})}), j=await r.json().catch(()=>({}));
+  if(!r.ok){ err.textContent=j.error||'Could not sign in.'; err.style.display='block'; return; }
+  RATER=j.name; TOKEN=j.token; sessionStorage.setItem('ideaforest_rater',JSON.stringify({name:RATER,token:TOKEN})); await loadItems();
 }
+function signOut(){ sessionStorage.removeItem('ideaforest_rater'); RATER=''; TOKEN=''; login(); }
 async function loadItems(){
-  const r=await fetch('/api/rate/items?rater='+encodeURIComponent(RATER)); const j=await r.json();
+  const r=await api('/api/rate/items'); const j=await r.json();
   if(!r.ok){ app.innerHTML='<div class="card">'+esc(j.error||'Error')+'</div>'; return; }
-  ITEMS=j.items; RT=j.ratings;
+  ITEMS=j.items; RT=j.ratings; PHASE=j.phase; CALDONE=!!j.calibrationDone; BOTHDONE=!!j.bothDone;
   HIST=[]; MODE='todo'; const f=firstTodo(-1);
   if(f<0) allCaughtUp(); else { I=f; show(); }   // start at the first item not yet rated
 }
@@ -73,10 +77,19 @@ function setMode(m){
   window.scrollTo(0,0);
 }
 function header(){
-  return `<div class="top"><h1>IdeaForest Rating</h1><div class="prog">Rater: <b>${esc(RATER)}</b> · ${ratedIdx().length} of ${ITEMS.length} done · <a href="#" onclick="login();return false">switch rater</a></div></div>`;
+  return `<div class="top"><h1>IdeaForest Rating</h1><div class="prog">Rater: <b>${esc(RATER)}</b> · ${PHASE==='calibration'?'First round (20% of the ideas)':'All ideas'} · ${ratedIdx().length} of ${ITEMS.length} done · <a href="#" onclick="signOut();return false">sign out</a></div></div>`;
 }
 function allCaughtUp(){
   MODE='todo';
+  if(PHASE==='calibration'){
+    app.innerHTML=header()+tabs()+`<div class="card" style="max-width:600px;margin:30px auto"><h1>${ITEMS.length?'First round finished':'Nothing to rate yet'}</h1>
+      <p class="prog" style="font-size:1.05rem;color:var(--text)">${ITEMS.length?'<b>Please discuss your ratings with each other before proceeding.</b> The next round opens when the researcher allows it.':'The researcher has not selected any ideas to rate yet.'}</p>
+      ${ITEMS.length?(BOTHDONE?'<p><a class="btn btn-primary" href="/rate/differences">See where your ratings differed</a></p>':'<p class="prog">The page showing where your ratings differed appears here once both raters have finished the first round.</p>'):''}
+      <button class="btn btn-outline" onclick="loadItems()">Check again</button>
+      <button class="btn btn-outline" onclick="setMode('list')">Review already rated</button></div>`;
+    if(ITEMS.length&&!BOTHDONE) api('/api/rate/items').then(r=>r.json()).then(j=>{ if(j.phase==='main') loadItems(); else if(j.bothDone){ BOTHDONE=true; if(MODE==='todo') allCaughtUp(); } }).catch(()=>{});   // the other rater may have finished meanwhile
+    return;
+  }
   app.innerHTML=header()+tabs()+`<div class="card" style="max-width:560px;margin:30px auto"><h1>All caught up — thank you!</h1>
     <p class="prog">Every item is rated and saved. If new data has been added since you opened this page, check for new items below.</p>
     <button class="btn btn-primary" onclick="loadItems()">Check for new items</button>
@@ -98,7 +111,7 @@ function yn(measure,it,q){
   return `<div class="q">${q}</div><div class="yn">${['yes','maybe','no'].map(v=>`<label class="opt ${done(it,measure)===v?'on':''}"><input type="radio" name="${measure}" ${done(it,measure)===v?'checked':''} onchange="rate('${measure}','${it.id}','${v}')">${v[0].toUpperCase()+v.slice(1)}</label>`).join('')}</div>`;
 }
 function show(){
-  if(!ITEMS.length){ app.innerHTML='<div class="card" style="max-width:520px;margin:60px auto"><h1>Nothing to rate yet</h1><p class="prog">The researcher has not selected any participants with finalized ideas.</p></div>'; return; }
+  if(!ITEMS.length){ app.innerHTML='<div class="card" style="max-width:520px;margin:60px auto"><h1>Nothing to rate yet</h1><p class="prog">The researcher has not selected any ideas to rate yet.</p></div>'; return; }
   if(MODE==='list') return showList();
   const it=ITEMS[I];
   let body='';
@@ -120,8 +133,10 @@ function show(){
 }
 async function rate(measure,id,value){
   RT[measure+'::'+id]=value;
-  const r=await fetch('/api/rate/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rater:RATER,measure,id,value})});
-  if(!r.ok){ delete RT[measure+'::'+id]; alert('Could not save this rating. Please check your connection and try again.'); }
+  const r=await api('/api/rate/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({measure,id,value,phase:PHASE})});
+  if(!r.ok){ delete RT[measure+'::'+id]; const j=await r.json().catch(()=>({}));
+    if(r.status===409){ alert(j.error||'The rating round has changed. Please reload.'); return loadItems(); }
+    alert('Could not save this rating. Please check your connection and try again.'); }
   const y=window.scrollY; show(); window.scrollTo(0,y);
 }
 function go(d){
@@ -135,5 +150,5 @@ function go(d){
   if(n<0){ allCaughtUp(); window.scrollTo(0,0); return; }
   HIST.push(I); I=n; show(); window.scrollTo(0,0);
 }
-login();
+(async()=>{ try{ const t=JSON.parse(sessionStorage.getItem('ideaforest_rater')||'null'); if(t&&t.token){ RATER=t.name; TOKEN=t.token; return await loadItems(); } }catch(e){ if(String(e.message)==='signed out') return; } login(); })();
 </script></body></html>

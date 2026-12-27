@@ -550,16 +550,20 @@ if(r.ok)location.reload();else alert('Could not delete the team.');});</script>`
     const ownBy = Object.fromEntries(OWN.map(r => [r.team_code + '|' + r.node_id + '|' + r.participant_id, r]));
     const srBy = Object.fromEntries(SR.map(r => [r.team_code + '|' + r.node_id + '|' + r.participant_id + '|' + r.round, r]));
     const iso = v => v ? new Date(v).toISOString() : '';
+    // calculated semantic distances (admin page → "Compute semantic distances"): key "C:<team>|<node>" (final) or "C:<team>|<a>|<b>" (branch pair)
+    const DIST = {}; try { (await q(`SELECT kind, item_key, distance FROM ideagit_distances WHERE item_key LIKE 'C:%'`)).rows.forEach(x => { DIST[x.kind + '|' + x.item_key] = x.distance; }); } catch (e) {}
     const head = ['team_code', 'team_stage', 'ideating_started_at', 'team_finished_at', 'm1_participant_id', 'm2_participant_id',
       'tree_number', 'node_id', 'group_id', 'parent_id', 'depth', 'n_children', 'type', 'tag', 'is_ai_node', 'is_finalized', 'is_discarded', 'discarded_by', 'on_finalized_path',
       'created_at', 'created_ms', 'created_by', 'created_by_member', 'custom_prompt', 'title', 'body', 'user_prompt', 'ai_response',
       'contributors', 'contributed_by_m1', 'contributed_by_m2', 'contributor_details', 'contributor_edits', 'contributor_log', 'extras'];
     ['m1', 'm2'].forEach(m => head.push(`${m}_influenced_by`, `${m}_ownership`, `${m}_ownership_label`, `${m}_ownership_explanation`,
       `${m}_own_r1`, `${m}_own_partner_r1`, `${m}_dep_r1`, `${m}_effort_r1`, `${m}_own_r2`, `${m}_own_partner_r2`, `${m}_dep_r2`, `${m}_effort_r2`, `${m}_changed_questions`));
+    head.push('final_sig_calculated', 'branch_div_calculated');   // cosine distance root → finalized idea (finalized rows) / mean cosine distance between the children of a branching node (parent rows)
     const out = [head.join(',')];
     for (const code of Object.keys(nodesBy).sort()) {
       const t = teamOf[code] || {}, ms = (mem[code] || []).slice(0, 2), rows = nodesBy[code], byId = Object.fromEntries(rows.map(r => [r.node_id, r]));
-      const live = rows.filter(r => !r.deleted), kids = {}; live.forEach(r => { if (r.parent_id && byId[r.parent_id]) kids[r.parent_id] = (kids[r.parent_id] || 0) + 1; });
+      const live = rows.filter(r => !r.deleted), kids = {}, kidIds = {}; live.forEach(r => { if (r.parent_id && byId[r.parent_id]) { kids[r.parent_id] = (kids[r.parent_id] || 0) + 1; (kidIds[r.parent_id] = kidIds[r.parent_id] || []).push(r.node_id); } });
+      const branchDist = id => { const c = kidIds[id] || [], d = []; for (let i = 0; i < c.length; i++) for (let j = i + 1; j < c.length; j++) { const v = DIST['branch|C:' + code + '|' + c[i] + '|' + c[j]] ?? DIST['branch|C:' + code + '|' + c[j] + '|' + c[i]]; if (v != null) d.push(v); } return d.length ? d.reduce((a, b) => a + b, 0) / d.length : ''; };
       const depth = r => { let d = 0, c = r; while (c && c.parent_id && byId[c.parent_id] && d < 500) { c = byId[c.parent_id]; d++; } return d; };
       const onFin = new Set(); live.filter(r => r.is_finalized).forEach(r => { let c = r, g = 0; while (c && g++ < 500) { onFin.add(c.node_id); c = c.parent_id ? byId[c.parent_id] : null; } });
       const groups = []; rows.forEach(r => { const g = r.group_id || r.node_id; if (!groups.includes(g)) groups.push(g); });
@@ -582,6 +586,8 @@ if(r.ok)location.reload();else alert('Could not delete the team.');});</script>`
             a ? a.own : '', a ? a.own_partner : '', a ? a.dep : '', a ? a.effort : '', b ? b.own : '', b ? b.own_partner : '', b ? b.dep : '', b ? b.effort : '',
             b && b.changed_questions ? JSON.stringify(b.changed_questions) : '');
         }
+        const fin = r.is_finalized && !r.deleted && depth(r) > 0 ? DIST['final|C:' + code + '|' + r.node_id] : null;
+        line.push(fin == null ? '' : fin, !r.deleted && (kids[r.node_id] || 0) >= 2 ? branchDist(r.node_id) : '');
         out.push(line.map(csvCell).join(','));
       }
     }
@@ -626,4 +632,21 @@ document.getElementById('dl').onclick=()=>{location.href='/admin/c/data.csv?team
   }));
 }
 
-module.exports = { register, initTeamsDb };
+// ── used by the rating pages ──────────────────────────────────
+// Teams that can be rated (admin ticks them on the admin page)
+async function listTeamsForRating() {
+  if (!pool) return [];
+  return (await q(`SELECT t.team_code, t.phase, t.created_at,
+      (SELECT string_agg(m.participant_id, ', ' ORDER BY m.member_no) FROM ideagit_c_members m WHERE m.team_code=t.team_code) AS pids,
+      (SELECT count(*)::int FROM ideagit_c_nodes n WHERE n.team_code=t.team_code AND NOT n.deleted AND n.is_finalized) AS finalized
+    FROM ideagit_c_teams t ORDER BY t.created_at DESC`)).rows;
+}
+// Non-discarded nodes of the given teams, in the shape Measures.prep() expects (participant_id = "C:<team>")
+async function getTeamNodes(teamCodes) {
+  if (!pool || !teamCodes.length) return [];
+  return (await q(`SELECT team_code, 'C:' || team_code AS participant_id, node_id, group_id, parent_id, type, tag, title, body, is_finalized, '[]'::jsonb AS extras,
+      COALESCE(created_at_ms, (EXTRACT(EPOCH FROM created_at) * 1000)::bigint) AS created_ms
+    FROM ideagit_c_nodes WHERE team_code = ANY($1::text[]) AND NOT deleted ORDER BY team_code, created_at_ms NULLS LAST, node_id`, [teamCodes])).rows;
+}
+
+module.exports = { register, initTeamsDb, listTeamsForRating, getTeamNodes };

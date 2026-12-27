@@ -9,14 +9,14 @@ table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(-
 th,td{padding:7px 12px;text-align:left;border-bottom:1px solid var(--border)}th{background:var(--surface2);font-size:.85rem}
 .bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0}.msg{color:var(--text3);font-size:.9rem}
 .grp td{background:var(--blue-lt);font-weight:600}
+.box{background:#fff;border:1px solid var(--border);border-radius:8px;padding:10px 14px;margin:14px 0}.row{padding:9px 0;border-top:1px solid var(--border)}.box>strong+.msg+.row{border-top:0}
+#prog table,#users table{margin-top:6px}
 </style></head><body><div class="wrap">
 <h1>IdeaForest — Admin</h1>
-<p class="sub">Select the participants whose ideas raters will rate. Raters only see ideas from the participants ticked here.</p>
+<p class="sub">Select the participants and Condition C teams whose ideas raters will rate. Raters only see ideas from those ticked here.</p>
 <div class="bar">
   <button class="btn btn-primary" id="save" onclick="save()">Save selection</button>
   <a class="btn btn-outline" href="/dashboard">Dashboard</a><a class="btn btn-outline" href="/rate" target="_blank">Rater page</a>
-  <button class="btn btn-outline" id="csv" onclick="csv()">Download data (CSV)</button>
-  <button class="btn btn-outline" id="csv2" onclick="csv(true)">Download ratings (CSV)</button>
   <button class="btn btn-outline" id="dist" onclick="dist()">Compute semantic distances</button>
   <span class="msg" id="msg"></span>
 </div>
@@ -25,13 +25,33 @@ th,td{padding:7px 12px;text-align:left;border-bottom:1px solid var(--border)}th{
   <label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="set-skip" onchange="saveSettings()"> Show the “Skip this section” button in the self-report</label>
   <span class="msg" id="set-msg"></span>
 </div>
-<div class="bar" style="background:#fff;border:1px solid var(--border);border-radius:8px;padding:10px 14px;align-items:flex-start">
-  <div style="flex:1;min-width:260px"><strong>Raters included in the ratings CSV and the dashboard</strong>
-    <div class="msg" style="margin:2px 0 8px">Untick a rater to leave their ratings out. Applies to “Download ratings (CSV)” and to the Dashboard. This choice is saved in this browser.</div>
-    <div id="raters" style="display:flex;flex-wrap:wrap;gap:6px 18px">Loading raters…</div>
-    <div style="margin-top:8px"><a href="#" onclick="allRaters(true);return false">Select all</a> · <a href="#" onclick="allRaters(false);return false">Select none</a></div></div>
+<div class="box">
+  <strong>Downloads</strong> <span class="msg">(Conditions A + B: the participants ticked below · Condition C: the teams ticked below · rater files: only the counted raters)</span>
+  <div class="row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><b style="min-width:120px">Conditions A + B</b>
+    <button class="btn btn-outline" onclick="dl('nodes-ab')">Node data</button><button class="btn btn-outline" onclick="dl('raters-ab')">Rater data</button><button class="btn btn-outline" onclick="dl('first-ab')">Rater data — first 20%</button></div>
+  <div class="row" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><b style="min-width:120px">Condition C</b>
+    <button class="btn btn-outline" onclick="dl('nodes-c')">Node data</button><button class="btn btn-outline" onclick="dl('raters-c')">Rater data</button><button class="btn btn-outline" onclick="dl('first-c')">Rater data — first 20%</button></div>
+</div>
+<div class="box" id="rating-box">
+  <strong>Rating process</strong>
+  <div class="msg" style="margin:2px 0 10px">1) Create rater accounts. 2) Tick the two raters who count. 3) Raters first rate the same random 20% of the finalized ideas (20% of each condition) and then discuss. 4) Tick “Round 2” to let them rate all ideas.</div>
+  <div class="row"><b>Rater accounts</b>
+    <div id="users"><span class="msg">Loading…</span></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><input id="nu" class="field-input" style="width:170px" placeholder="Username" maxlength="60" autocomplete="off"/><input id="np" class="field-input" style="width:170px" placeholder="Password" autocomplete="off"/>
+      <button class="btn btn-outline" onclick="addUser()">Create / change password</button></div></div>
+  <div class="row"><b>Raters counted</b> <span class="msg">(rating progress, the differences page, the ratings CSV and the Dashboard use only the ticked raters)</span>
+    <div id="raters" style="display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:6px">Loading raters…</div>
+    <div style="margin-top:6px"><a href="#" onclick="allRaters(true);return false">Select all</a> · <a href="#" onclick="allRaters(false);return false">Select none</a></div></div>
+  <div class="row"><b>First 20% sample</b> <span id="sample" class="msg"></span>
+    <div style="margin-top:6px"><button class="btn btn-outline" id="redraw" onclick="redraw()">Draw a new random 20%</button> <a class="btn btn-outline" href="/admin/differences" target="_blank">Differences between the raters (first 20%)</a></div></div>
+  <div class="row"><label style="display:flex;gap:8px;align-items:center;cursor:pointer;font-weight:600"><input type="checkbox" id="r2" onchange="saveRound2()"> Round 2: let raters rate all the ideas (no 20% limit)</label>
+    <div class="msg" id="r2msg"></div></div>
+  <div class="row"><b>Progress of the counted raters</b> <span id="progtitle" class="msg"></span><div id="prog"></div>
+    <div class="msg">Ideas = finalized ideas with at least one unanswered question. Questions = originality, effectiveness, final significance and branch divergence.</div></div>
 </div>
 <table id="tbl"><tr><td>Loading…</td></tr></table>
+<h2 style="font-size:1.1rem;margin:22px 0 6px">Condition C teams</h2>
+<table id="ctbl"><tr><td>Loading…</td></tr></table>
 </div>
 <script src="measures.js"></script>
 <script>
@@ -69,39 +89,75 @@ async function saveSettings(){
   m.textContent=r.ok?'Saved. Applies to participants who start the self-report from now on.':'Could not save.';
 }
 async function save(){
-  const ids=[...new Set([...document.querySelectorAll('.pc:checked')].map(b=>b.value))];
+  const ids=[...new Set([...document.querySelectorAll('.pc:checked')].map(b=>b.value))], teams=[...document.querySelectorAll('.tc:checked')].map(b=>b.value);
   const r=await fetch('/api/admin/selection',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({participant_ids:ids})});
-  say(r.ok?`Saved: ${ids.length} participant(s) selected.`:'Could not save.');
+  const r2=await fetch('/api/admin/rating-config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({selectedTeams:teams})});
+  say(r.ok&&r2.ok?`Saved: ${ids.length} participant(s) and ${teams.length} Condition C team(s) selected.`:'Could not save.'); loadRating();
 }
-const RKEY='ideaforest_excluded_raters';
-const excluded=()=>{ try{ return new Set(JSON.parse(localStorage.getItem(RKEY)||'[]')); }catch(e){ return new Set(); } };
-async function loadRaters(){
-  const el=document.getElementById('raters');
-  try{
-    const names=await (await fetch('/api/rate/raters')).json();
-    let counts={}; const r=await fetch('/api/admin/data'); if(r.ok){ (await r.json()).ratings.filter(x=>x.measure!=='edit_sig').forEach(x=>{ counts[x.rater]=(counts[x.rater]||0)+1; }); }
-    const ex=excluded();
-    el.innerHTML=names.length?names.map(n=>`<label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" class="rc" value="${n.replace(/"/g,'&quot;')}" ${ex.has(n)?'':'checked'} onchange="saveRaters()"> ${n.replace(/</g,'&lt;')} <span class="msg">(${counts[n]||0} ratings)</span></label>`).join(''):'<span class="msg">No raters yet.</span>';
-    window._allRaters=names;
-  }catch(e){ el.textContent='Could not load raters.'; }
+let CFG=null;
+async function loadRating(){
+  const r=await fetch('/api/admin/rating-config'); if(!r.ok){ document.getElementById('users').textContent='Could not load the rating settings.'; return; }
+  CFG=await r.json();
+  // Condition C teams
+  const sel=new Set(CFG.selectedTeams);
+  document.getElementById('ctbl').innerHTML='<tr><th style="width:40px"><input type="checkbox" onchange="document.querySelectorAll(\'.tc\').forEach(b=>b.checked=this.checked)"></th><th>Team</th><th>Participants</th><th>Stage</th><th>Finalized ideas</th></tr>'
+    +(CFG.teams.length?CFG.teams.map(t=>`<tr><td><input type="checkbox" class="tc" value="${esc(t.team_code)}" ${sel.has(t.team_code)?'checked':''}></td><td>${esc(t.team_code)}</td><td>${esc(t.pids||'')}</td><td>${esc(t.phase)}</td><td>${t.finalized}</td></tr>`).join(''):'<tr><td colspan="5">No Condition C teams yet.</td></tr>');
+  // accounts
+  document.getElementById('users').innerHTML=CFG.users.length?'<table><tr><th>Username</th><th>Ratings: first 20%</th><th>Ratings: round 2</th><th></th></tr>'+CFG.users.map(u=>`<tr><td>${esc(u.username)}</td><td>${u.n_calibration}</td><td>${u.n_main}</td><td><button class="btn btn-sm" style="background:#c0524b;color:#fff" data-u="${esc(u.username)}" onclick="delUser(this.dataset.u)">Delete login</button></td></tr>`).join('')+'</table>':'No rater accounts yet. Create one below.';
+  // counted raters
+  const act=new Set(CFG.active), names=[...CFG.users.map(u=>({n:u.username,c:u.n_calibration+u.n_main,acc:true})),...CFG.legacy.map(u=>({n:u.rater,c:u.n,acc:false}))];
+  document.getElementById('raters').innerHTML=names.length?names.map(x=>`<label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" class="rc" value="${esc(x.n)}" ${act.has(x.n)?'checked':''} onchange="saveRaters()"> ${esc(x.n)} <span class="msg">(${x.c} ratings${x.acc?'':', old rating without a login'})</span></label>`).join(''):'<span class="msg">No raters yet.</span>';
+  window._allRaters=names.map(x=>x.n);
+  // sample
+  const tot=CFG.strata.reduce((a,x)=>a+x.sampled,0);
+  document.getElementById('sample').textContent=CFG.strata.length?'· '+CFG.strata.map(x=>`${x.name}: ${x.sampled} of ${x.ideas} ideas`).join(' · ')+``+(CFG.sampleLocked?' · locked (rating has started)':''):'· nothing to sample yet (select participants / teams and save).';
+  document.getElementById('redraw').disabled=CFG.sampleLocked;
+  document.getElementById('r2').checked=CFG.round2Open;
+  document.getElementById('r2msg').textContent=CFG.round2Open?'Round 2 is open: raters now see every idea and rate it again from scratch. First-round ratings are kept separately.':'Round 2 is closed: raters only see the first 20% and are told to discuss when they finish.';
+  // progress
+  document.getElementById('progtitle').textContent='· '+(CFG.round2Open?'round 2 (all ideas)':'first round (20%)');
+  document.getElementById('prog').innerHTML=CFG.progress.length?'<table><tr><th>Rater</th><th>Ideas left</th><th>Questions left</th></tr>'+CFG.progress.map(p=>`<tr><td>${esc(p.rater)}</td><td>${p.ideasLeft} of ${p.ideasTotal}</td><td>${p.questionsLeft} of ${p.questionsTotal}</td></tr>`).join('')+'</table>':'<span class="msg">No counted rater has a login yet.</span>';
 }
-function saveRaters(){ localStorage.setItem(RKEY,JSON.stringify([...document.querySelectorAll('.rc:not(:checked)')].map(b=>b.value))); }
+async function postCfg(o){ return fetch('/api/admin/rating-config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(o)}); }
+async function saveRaters(){ await postCfg({activeRaters:[...document.querySelectorAll('.rc:checked')].map(b=>b.value)}); loadRating(); }
 function allRaters(on){ document.querySelectorAll('.rc').forEach(b=>b.checked=on); saveRaters(); }
-async function csv(ratings){
+async function saveRound2(){
+  const on=document.getElementById('r2').checked;
+  if(on&&CFG&&CFG.progress.some(p=>p.questionsLeft>0)&&!confirm('Not every counted rater has finished the first 20% yet. Open round 2 anyway?')){ document.getElementById('r2').checked=false; return; }
+  await postCfg({round2Open:on}); loadRating();
+}
+async function addUser(){
+  const u=document.getElementById('nu').value.trim(), p=document.getElementById('np').value;
+  const r=await fetch('/api/admin/rater-users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:p})}), j=await r.json().catch(()=>({}));
+  say(r.ok?`Saved the login for ${u}.`:(j.error||'Could not save.')); if(r.ok){ document.getElementById('nu').value=''; document.getElementById('np').value=''; loadRating(); }
+}
+async function delUser(u){
+  if(!confirm(`Delete the login "${u}"? Their ratings stay in the database; they just cannot sign in any more.`)) return;
+  await fetch('/api/admin/rater-users/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u})}); loadRating();
+}
+async function redraw(){
+  if(!confirm('Draw a new random 20% of the finalized ideas of each condition?')) return;
+  const r=await fetch('/api/admin/rating-sample/redraw',{method:'POST'}), j=await r.json().catch(()=>({})); say(r.ok?`New sample drawn: ${j.ideas} ideas.`:(j.error||'Could not redraw.')); loadRating();
+}
+function saveFile(text,name){ const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([text],{type:'text/csv;charset=utf-8'})); a.download=name+'_'+new Date().toISOString().slice(0,10)+'.csv'; a.click(); }
+async function dl(kind){      // nodes-ab, raters-ab, first-ab (first 20%), nodes-c, raters-c, first-c
   await save();      // the file always matches what is ticked right now
-  const r=await fetch('/api/admin/data'); if(!r.ok){ say('Could not load the data.'); return; }
-  const data=await r.json(); if(!data.nodes.length){ say('No data for the selected participants.'); return; }
-  const ex=excluded(); if(ratings){ const keep=data.ratings.filter(x=>!ex.has(x.rater)); if(!keep.length&&data.ratings.length){ say('All raters are unticked, so there is nothing to download.'); return; } data.ratings=keep; }
-  const text=ratings?Measures.ratingsCsv(data):Measures.dataCsv(data), n=text.split('\n').length-1;
-  if(ratings&&!n){ say('No ratings yet for the selected participants.'); return; }
-  const blob=new Blob([text],{type:'text/csv;charset=utf-8'}), a=document.createElement('a');
-  a.href=URL.createObjectURL(blob); a.download='ideaforest_'+(ratings?'ratings_':'data_')+new Date().toISOString().slice(0,10)+'.csv'; a.click();
-  say(`Downloaded ${n} rows for ${data.selected.length} participant(s)`+(ratings?` and ${(window._allRaters||[]).length-ex.size} rater(s).`:'.'));
+  const c=kind.endsWith('-c'), what=kind.split('-')[0];
+  if(what==='nodes'&&c){
+    const teams=[...document.querySelectorAll('.tc:checked')].map(b=>b.value); if(!teams.length){ say('Tick at least one Condition C team first.'); return; }
+    location.href='/admin/c/data.csv?teams='+encodeURIComponent(teams.join(',')); say(`Downloading the node data of ${teams.length} Condition C team(s).`); return;
+  }
+  const r=await fetch('/api/admin/data'+(what==='nodes'?'':'?phase='+(what==='first'?'calibration':'main'))); if(!r.ok){ say('Could not load the data.'); return; }
+  const data=await r.json();
+  if(what==='nodes'){ if(!data.nodes.length){ say('No data for the selected participants.'); return; } saveFile(Measures.dataCsv(data),'ideaforest_data'); say(`Downloaded ${data.nodes.length} rows for ${data.selected.length} participant(s).`); return; }
+  const text=Measures.ratingsCsv(data,c?'c':'ab'), n=text.split('\n').length-1;
+  if(!n){ say('No ratings yet for the selected '+(c?'teams':'participants')+' and counted raters.'); return; }
+  saveFile(text,(c?'conditionC_ratings':'ideaforest_ratings')+(what==='first'?'_first20':'')); say(`Downloaded ${n} rating rows from ${data.activeRaters.length} counted rater(s).`);
 }
 async function dist(){
   const b=document.getElementById('dist'); b.disabled=true; say('Computing (the first run downloads the embedding model, this can take a few minutes)…');
-  try{ const r=await fetch('/api/admin/compute-distances',{method:'POST'}); const j=await r.json(); say(r.ok?`Done: ${j.computed} distances computed for the saved selection.`:('Failed: '+(j.error||r.status))); }
+  try{ const r=await fetch('/api/admin/compute-distances',{method:'POST'}); const j=await r.json(); say(r.ok?`Done: ${j.computed} distances computed for the saved selection (Conditions A, B and the ticked Condition C teams).`:('Failed: '+(j.error||r.status))); }
   catch(e){ say('Failed: '+e.message); } b.disabled=false;
 }
-load(); loadSettings(); loadRaters();
+load(); loadSettings(); loadRating();
 </script></body></html>
